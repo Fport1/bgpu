@@ -1,0 +1,62 @@
+/// Holding the mouse, as games in first person do: the pointer hides and stays in the window, and only its motion is told.
+namespace bgpu_window
+
+/// Who has the mouse of a window.
+@derive(Copy) struct Mouse {
+    /// Whether the program asked for it.
+    is_wanted: bool = false
+    /// Whether it is held now. It is let go while another window has the keyboard.
+    is_held: bool = false
+    /// X11 only tells of the keyboard when it comes or goes.
+    has_keyboard: bool = true
+    /// The invisible pointer of X11.
+    cursor: u64 = 0
+    /// Where X11 last saw the pointer.
+    x: i32 = 0
+    y: i32 = 0
+}
+
+/// Holds the mouse, or lets it go: whether this system can. While it is held the pointer is hidden and cannot leave the
+/// window, and [[Event.MouseMotion]] comes in place of [[Event.MouseMoved]]. Buttons and the wheel come as always.
+///
+/// It is let go by itself while another window has the keyboard, and held again when that comes back. Wayland and browsers
+/// cannot do it yet; on Linux, `display: .X11` can.
+pub fn Window.hold_mouse(mut w: Window, on: bool) -> bool needs { System } {
+    if std.os.target() is .Wasm { return false }
+    if w.kind is .Wayland | .Web { return false }
+    w.mouse.is_wanted = on
+    w.settle_mouse()
+    true
+}
+
+/// Whether the mouse is held at this moment.
+pub fn Window.is_mouse_held(w: Window) -> bool { w.mouse.is_held }
+
+/// Makes what is held agree with what is wanted and with who has the keyboard.
+fn Window.settle_mouse(mut w: Window) needs { System } {
+    if !w.mouse.is_wanted && !w.mouse.is_held { return }
+    match w.kind {
+        .Win32 => settle_win32_mouse(w.id, mut w.mouse),
+        .X11 => w.x11.settle_mouse(w.display, w.id, w.width, w.height, mut w.mouse),
+        .AppKit => settle_appkit_mouse(w.instance, w.id, mut w.mouse),
+        .Wayland | .Web => (),
+    }
+}
+
+/// The motion since the last place, for systems that only tell of places. The program itself brings the pointer back to the
+/// center, and that is no motion.
+fn Mouse.motion_to(mut m: Mouse, x: i32, y: i32, center: (i32, i32)) -> Option<Event> {
+    let (dx, dy) = (x - m.x, y - m.y)
+    m.x = x
+    m.y = y
+    if (x, y) == center || (dx == 0 && dy == 0) { return .None }
+    .Some(.MouseMotion { dx: dx.to_f32(), dy: dy.to_f32() })
+}
+
+test "bringing the pointer back to the center is no motion" {
+    let m = Mouse { x: 400, y: 300 }
+    assert(m.motion_to(410, 295, (400, 300)) == .Some(.MouseMotion { dx: 10.0, dy: -5.0 }))
+    assert(m.motion_to(415, 295, (400, 300)) == .Some(.MouseMotion { dx: 5.0, dy: 0.0 }))
+    assert(m.motion_to(400, 300, (400, 300)) is .None)
+    assert(m.motion_to(399, 300, (400, 300)) == .Some(.MouseMotion { dx: -1.0, dy: 0.0 }))
+}

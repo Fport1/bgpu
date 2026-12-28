@@ -48,6 +48,9 @@ pub fn Error.text(e: Error) -> str { e.message.clone() }
     Resized { width: u32, height: u32 },
     Key { key: Key, pressed: bool },
     MouseMoved { x: f32, y: f32 },
+    /// How far the mouse went, to the right and down, while [[Window.hold_mouse]] holds it. On Windows, in the units of the
+    /// mouse itself, without the acceleration of the pointer; elsewhere, in pixels.
+    MouseMotion { dx: f32, dy: f32 },
     MouseButton { button: MouseButton, pressed: bool },
     /// Lines, up or away from the person if positive.
     Scrolled(f32),
@@ -76,6 +79,7 @@ pub linear struct Window {
     priv width: u32
     priv height: u32
     priv asked_to_close: bool = false
+    priv mouse: Mouse = Mouse {}
     priv own: Own = Own {}
 }
 @derive(Copy) priv enum Kind { Win32, X11, Wayland, AppKit, Web }
@@ -180,6 +184,7 @@ pub fn Window.open(options: WindowOptions) -> Window needs { System } fails { Er
 
 /// Close the surface that is on it first.
 pub fn Window.close(move w: Window) needs { System } {
+    let _ = w.hold_mouse(false)
     let Window { kind, id, instance, display, x11, wayland, own, .. } = move w
     if std.os.target() is .Wasm {
         close_canvas(id)
@@ -216,12 +221,13 @@ pub fn Window.next_event(mut w: Window) -> Option<Event> needs { System } {
 }
 
 priv fn Window.next_native_event(mut w: Window) -> Option<Event> needs { System } {
+    w.settle_mouse()
     match w.kind {
         .Web => .None,
-        .Win32 => next_win32_event(w.id),
-        .X11 => w.x11.next_event(w.display, w.id, w.width, w.height),
+        .Win32 => next_win32_event(w.id, w.mouse.is_held),
+        .X11 => w.x11.next_event(w.display, w.id, w.width, w.height, mut w.mouse),
         .Wayland => w.wayland.next_event(w.width, w.height),
-        .AppKit => next_appkit_event(w.instance, w.id, w.width, w.height),
+        .AppKit => next_appkit_event(w.instance, w.id, w.width, w.height, w.mouse.is_held),
     }
 }
 

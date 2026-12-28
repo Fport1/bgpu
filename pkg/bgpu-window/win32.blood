@@ -18,8 +18,32 @@ namespace bgpu_window
     small_icon: u64 = 0
 }
 
+@derive(Copy) @repr(C) struct ScreenPoint { x: i32 = 0, y: i32 = 0 }
+/// `RAWINPUTDEVICE`: the mouse is page 1, usage 2.
+@derive(Copy) @repr(C) struct RawDevice { page: u16 = 1, usage: u16 = 2, flags: u32 = 0, hwnd: u64 = 0 }
+/// `RAWINPUT` of a mouse, after its header of 24 bytes.
+@derive(Copy) @repr(C) struct RawMouse {
+    kind: u32 = 0
+    size: u32 = 0
+    device: u64 = 0
+    w: u64 = 0
+    flags: u16 = 0
+    unused: u16 = 0
+    buttons: u32 = 0
+    raw_buttons: u32 = 0
+    dx: i32 = 0
+    dy: i32 = 0
+    extra: u32 = 0
+}
+
 /// What the windows of Windows need.
 pub extern service User32 {
+    @target(os: "windows") fn foreground_window() -> u64 = "GetForegroundWindow"
+    @target(os: "windows") fn to_screen(hwnd: u64, mut p: ScreenPoint) -> i32 = "ClientToScreen"
+    @target(os: "windows") fn show_cursor(on: i32) -> i32 = "ShowCursor"
+    @target(os: "windows") fn clip_cursor(@ptr sides: Option<[i32]>) -> i32 = "ClipCursor"
+    @target(os: "windows") fn register_raw(d: RawDevice, count: u32, size: u32) -> i32 = "RegisterRawInputDevices"
+    @target(os: "windows") fn raw_input(handle: u64, what: u32, mut data: RawMouse, mut size: u32, header: u32) -> u32 = "GetRawInputData"
     @target(os: "windows") fn module_handle(name: u64) -> u64 = "GetModuleHandleA"
     @target(os: "windows") fn register_class(c: WindowClass) -> u16 = "RegisterClassExA"
     @target(os: "windows") fn create_window(ex_style: u32, class: std.ffi.CStr, @ptr name: [u8], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA"
@@ -98,11 +122,54 @@ fn resize_win32(id: u64, width: u32, height: u32) needs { User32 } {
     }
 }
 
-fn next_win32_event(id: u64) -> Option<Event> needs { User32 } {
+/// The mouse is held while the window is the one in front.
+fn settle_win32_mouse(id: u64, mut m: Mouse) needs { User32 } {
+    if std.os.target() is std.os.Os.Windows {
+        let on = m.is_wanted && User32.foreground_window() == id
+        if on {
+            // The pointer is kept in one pixel, so that clicks stay in the window. Windows forgets it now and then, such as when
+            // the window moves.
+            let r = WindowRect {}
+            let _ = User32.client_rect(id, mut r)
+            let p = ScreenPoint { x: r.right / 2, y: r.bottom / 2 }
+            let _ = User32.to_screen(id, mut p)
+            let _ = User32.clip_cursor(.Some([p.x, p.y, p.x + 1, p.y + 1]))
+        }
+        if on == m.is_held { return }
+        m.is_held = on
+        // `RIDEV_REMOVE` takes no window.
+        let device = if on { RawDevice { hwnd: id } } else { RawDevice { flags: 1 } }
+        let _ = User32.register_raw(device, 1, std.mem.size_of<RawDevice>().to_u32())
+        let _ = User32.show_cursor(if on { 0 } else { 1 })
+        if !on { let _ = User32.clip_cursor(.None) }
+    }
+}
+
+/// `None` if it did not move, or if it is a pen or a remote desktop, which tell of places.
+priv fn raw_motion(handle: u64) -> Option<Event> needs { User32 } {
+    if std.os.target() is std.os.Os.Windows {
+        let data = RawMouse {}
+        let size = std.mem.size_of<RawMouse>().to_u32()
+        // `RID_INPUT`. The header is what comes before the flags.
+        let got = User32.raw_input(handle, 0x1000_0003, mut data, mut size, 24)
+        if got == u32.MAX || data.kind != 0 || data.flags & 1 != 0 || (data.dx == 0 && data.dy == 0) { return .None }
+        return .Some(.MouseMotion { dx: data.dx.to_f32(), dy: data.dy.to_f32() })
+    }
+    .None
+}
+
+test "what Windows writes of a mouse has its size" {
+    assert(std.mem.size_of<RawMouse>() == 48)
+    assert(std.mem.size_of<RawDevice>() == 16)
+}
+
+fn next_win32_event(id: u64, is_mouse_held: bool) -> Option<Event> needs { User32 } {
     if std.os.target() is std.os.Os.Windows {
         let m = Message {}
         while User32.peek_message(mut m, id, 0, 0, 1) != 0 {
-            if event_of(m) is .Some(e) {
+            // `WM_INPUT`, which Windows frees when it gets it back, and the place of a pointer that is held.
+            let found: Option<Event> = if m.message == 0xFF && is_mouse_held { raw_motion(m.l) } else if m.message == 0x200 && is_mouse_held { .None } else { event_of(m) }
+            if found is .Some(e) {
                 // Windows does with the rest what it does with every window.
                 if m.message < CLOSE_ASKED { let _ = User32.dispatch_message(m) }
                 return .Some(e)

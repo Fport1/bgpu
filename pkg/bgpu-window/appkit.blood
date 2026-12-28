@@ -17,6 +17,9 @@ pub extern service AppKit {
     @indirect fn add_method(f: u64, class: u64, selector: u64, procedure: u64, types: std.ffi.CStr) -> i32
     @indirect fn associate(f: u64, object: u64, key: u64, value: u64, policy: u64)
     @indirect fn associated(f: u64, object: u64, key: u64) -> u64
+    @indirect fn tie_pointer(f: u64, on: u32) -> i32
+    // It takes a `CGPoint`, which goes as its two numbers.
+    @indirect fn warp_pointer(f: u64, x: f64, y: f64) -> i32
     // Messages, by what they take and give.
     @indirect fn get(f: u64, to: u64, selector: u64) -> u64
     @indirect fn get_f64(f: u64, to: u64, selector: u64) -> f64
@@ -194,8 +197,33 @@ priv fn Sender.sort_events(s: Sender) needs { AppKit } {
     }
 }
 
+/// The mouse is cut off from the pointer, which hides at the center of the window. Only the window with the keyboard has it.
+fn settle_appkit_mouse(library: u64, view_: u64, mut m: Mouse) needs { AppKit } {
+    if std.os.target() is std.os.Os.MacOs {
+        let s = Sender.new(library)
+        let pool = s.open_pool()
+        let window = s.get(view_, c"window")
+        let on = m.is_wanted && s.is(window, c"isKeyWindow") && s.is(s.app(), c"isActive")
+        if on != m.is_held {
+            m.is_held = on
+            let graphics = AppKit.open_library(c"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", 2)
+            if on {
+                // Windows are measured from the bottom left of the first screen, and the pointer from its top left.
+                let inner = AppKit.get_rect(s.send, view_, s.selector(c"bounds"))
+                let outer = AppKit.get_rect(s.send, window, s.selector(c"frame"))
+                let first = AppKit.get_at(s.send, s.get(s.class_of(c"NSScreen"), c"screens"), s.selector(c"objectAtIndex:"), 0)
+                let screen = AppKit.get_rect(s.send, first, s.selector(c"frame"))
+                let _ = AppKit.warp_pointer(AppKit.find(graphics, c"CGWarpMouseCursorPosition"), outer.x + inner.width / 2.0, screen.height - outer.y - inner.height / 2.0)
+            }
+            let _ = AppKit.tie_pointer(AppKit.find(graphics, c"CGAssociateMouseAndMouseCursorPosition"), if on { 0 } else { 1 })
+            let _ = s.get(s.class_of(c"NSCursor"), if on { c"hide" } else { c"unhide" })
+        }
+        s.close_pool(pool)
+    }
+}
+
 /// `width` and `height` are the last ones known.
-fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32) -> Option<Event> needs { AppKit } {
+fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32, is_mouse_held: bool) -> Option<Event> needs { AppKit } {
     let s = Sender.new(library)
     let pool = s.open_pool()
     s.sort_events()
@@ -204,7 +232,7 @@ fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32) -> Optio
     let found: Option<Event> = .None
     while found is .None && s.get(events, c"count") != 0 {
         let first = AppKit.get_at(s.send, events, s.selector(c"objectAtIndex:"), 0)
-        found = if first == s.get(window, c"delegate") { .Some(.CloseRequested) } else { s.event_of(window, first) }
+        found = if first == s.get(window, c"delegate") { .Some(.CloseRequested) } else { s.event_of(window, first, is_mouse_held) }
         // The array is what keeps it.
         s.set(events, c"removeObjectAtIndex:", 0)
     }
@@ -220,8 +248,13 @@ fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32) -> Optio
 priv const KEY_DOWN: u64 = 10
 priv const KEY_UP: u64 = 11
 
-priv fn Sender.event_of(s: Sender, window: u64, event: u64) -> Option<Event> needs { AppKit } {
+priv fn Sender.event_of(s: Sender, window: u64, event: u64, is_mouse_held: bool) -> Option<Event> needs { AppKit } {
     match s.get(event, c"type") {
+        5 | 6 | 7 | 27 if is_mouse_held => {
+            let scale = s.get_f64(window, c"backingScaleFactor")
+            let (dx, dy) = (s.get_f64(event, c"deltaX") * scale, s.get_f64(event, c"deltaY") * scale)
+            if dx == 0.0 && dy == 0.0 { .None } else { .Some(.MouseMotion { dx: dx.to_f32(), dy: dy.to_f32() }) }
+        }
         1 | 3 | 25 => {
             // The title and its buttons are AppKit's.
             let (_, _, is_inside) = s.place_of(window, event)

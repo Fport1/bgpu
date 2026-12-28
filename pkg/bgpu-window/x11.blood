@@ -16,6 +16,10 @@ pub extern service Unix {
     @indirect fn next(f: u64, display: u64, window: u64, mask: i64, @ptr mut event: [u32]) -> i32
     @indirect fn next_typed(f: u64, display: u64, window: u64, kind: i32, @ptr mut event: [u32]) -> i32
     @indirect fn keysym(f: u64, @ptr mut event: [u32], index: i32) -> u64
+    @indirect fn bitmap(f: u64, display: u64, window: u64, @ptr bits: [u8], w: u32, h: u32) -> u64
+    @indirect fn cursor(f: u64, display: u64, source: u64, mask: u64, @ptr mut front: [u64], @ptr mut back: [u64], x: u32, y: u32) -> u64
+    @indirect fn grab_pointer(f: u64, display: u64, window: u64, also_ours: i32, mask: u32, pointer_mode: i32, keyboard_mode: i32, confine_to: u64, cursor: u64, time: u64) -> i32
+    @indirect fn warp_pointer(f: u64, display: u64, from: u64, to: u64, from_x: i32, from_y: i32, from_w: u32, from_h: u32, x: i32, y: i32) -> i32
     // For Wayland.
     @indirect fn status(f: u64, display: u64) -> i32
     @indirect fn marshal(f: u64, object: u64, opcode: u32, @ptr args: [u64]) -> u64
@@ -33,8 +37,10 @@ fn symbol(library: u64, name: std.ffi.CStr) -> u64 needs { Unix } {
     0
 }
 
-/// Keys, buttons and moves of the mouse, and changes of the window.
-priv const X11_EVENTS: i64 = 0x2004F
+/// Keys, buttons and moves of the mouse, and changes of the window and of who has the keyboard.
+priv const X11_EVENTS: i64 = 0x22004F
+/// Buttons and moves of the mouse.
+priv const X11_MOUSE_EVENTS: u32 = 0x4C
 
 fn connect_x11() -> Display needs { Unix } fails { Error } {
     let library: u64 = 0
@@ -71,9 +77,44 @@ fn X11.resize(x: X11, display: u64, id: u64, width: u32, height: u32) needs { Un
     let _ = Unix.call(symbol(x.library, c"XFlush"), display)
 }
 
+/// The pointer is grabbed and brought back to the center whenever it left it.
+fn X11.settle_mouse(x: X11, display: u64, id: u64, width: u32, height: u32, mut m: Mouse) needs { Unix } {
+    let on = m.is_wanted && m.has_keyboard && width > 0 && height > 0
+    let (cx, cy) = ((width / 2).to_i32(), (height / 2).to_i32())
+    if on && !m.is_held {
+        if m.cursor == 0 {
+            // One pixel that the mask leaves out. A color has 16 bytes.
+            let empty = Unix.bitmap(symbol(x.library, c"XCreateBitmapFromData"), display, id, [0u8], 1, 1)
+            let (front, back): ([u64; 2], [u64; 2]) = ([0; 2], [0; 2])
+            m.cursor = Unix.cursor(symbol(x.library, c"XCreatePixmapCursor"), display, empty, empty, mut front, mut back, 0, 0)
+            let _ = Unix.call2(symbol(x.library, c"XFreePixmap"), display, empty)
+        }
+        // It is refused until the window is on the screen, and then it is asked again.
+        if Unix.grab_pointer(symbol(x.library, c"XGrabPointer"), display, id, 1, X11_MOUSE_EVENTS, 1, 1, id, m.cursor, 0) != 0 { return }
+        m.is_held = true
+        m.x = cx
+        m.y = cy
+        x.warp(display, id, cx, cy)
+    } else if !on && m.is_held {
+        m.is_held = false
+        let _ = Unix.call2(symbol(x.library, c"XUngrabPointer"), display, 0)
+        let _ = Unix.call(symbol(x.library, c"XFlush"), display)
+    }
+    if !m.is_wanted && m.cursor != 0 {
+        let _ = Unix.call2(symbol(x.library, c"XFreeCursor"), display, m.cursor)
+        m.cursor = 0
+    }
+}
+
+priv fn X11.warp(x: X11, display: u64, id: u64, to_x: i32, to_y: i32) needs { Unix } {
+    let _ = Unix.warp_pointer(symbol(x.library, c"XWarpPointer"), display, 0, id, 0, 0, 0, 0, to_x, to_y)
+    let _ = Unix.call(symbol(x.library, c"XFlush"), display)
+}
+
 /// `width` and `height` are the last ones known, for X11 also tells when the window only moves. What came for other windows of
 /// the connection is left for them.
-fn X11.next_event(x: X11, display: u64, id: u64, width: u32, height: u32) -> Option<Event> needs { Unix } {
+fn X11.next_event(x: X11, display: u64, id: u64, width: u32, height: u32, mut m: Mouse) -> Option<Event> needs { Unix } {
+    let center = ((width / 2).to_i32(), (height / 2).to_i32())
     // `XEvent`, by its places in words on 64 bits.
     let e: [u32; 48] = [0; 48]
     // Messages, such as that of who closes it, are of no group of events: `ClientMessage`.
@@ -89,13 +130,19 @@ fn X11.next_event(x: X11, display: u64, id: u64, width: u32, height: u32) -> Opt
                 5 => if e[0] == 4 { .Some(.Scrolled(-1.0)) } else { .None },
                 _ => .None,
             },
-            6 => .Some(.MouseMoved { x: e[16].to_i32().to_f32(), y: e[17].to_i32().to_f32() }),
+            6 => if m.is_held { m.motion_to(e[16].to_i32(), e[17].to_i32(), center) } else { .Some(.MouseMoved { x: e[16].to_i32().to_f32(), y: e[17].to_i32().to_f32() }) },
+            // Grabs tell of it too, but take no keyboard: the mode is `NotifyNormal`.
+            9 | 10 => {
+                if e[10] == 0 { m.has_keyboard = e[0] == 9 }
+                .None
+            }
             22 => if e[14] != width || e[15] != height { .Some(.Resized { width: e[14], height: e[15] }) } else { .None },
             33 => if e[14].to_u64() == x.delete_atom { .Some(.CloseRequested) } else { .None },
             _ => .None,
         }
         if found is .Some { return found }
     }
+    if m.is_held && (m.x, m.y) != center { x.warp(display, id, center.0, center.1) }
     .None
 }
 
