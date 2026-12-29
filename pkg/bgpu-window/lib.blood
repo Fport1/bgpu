@@ -68,7 +68,9 @@ pub fn Error.text(e: Error) -> str { e.message.clone() }
     Other(u32),
 }
 /// A button of the mouse.
-@derive(Copy, Eq, Show) pub enum MouseButton { Left, Right, Middle }
+@derive(Copy, Eq, Show) pub enum MouseButton { Left, Right, Middle,
+    /// The ones on the side and any more, from 3.
+    Other(u8) }
 
 /// An open window.
 pub linear struct Window {
@@ -82,6 +84,9 @@ pub linear struct Window {
     priv width: u32
     priv height: u32
     priv asked_to_close: bool = false
+    /// Whether it fills the screen, and where it was before.
+    priv is_full: bool = false
+    priv before: WindowRect = WindowRect {}
     priv mouse: Mouse = Mouse {}
     /// What the last key wrote, until it is told of.
     priv typed: u32 = 0
@@ -253,6 +258,22 @@ pub fn Window.resize(mut w: Window, width: u32, height: u32) needs { System } {
         .X11 => w.x11.resize(w.display, w.id, width, height),
         .Wayland => w.wayland.resize(width, height),
         .AppKit => resize_appkit(w.instance, w.id, width, height),
+    }
+}
+
+/// Whether it fills the screen it is on.
+pub fn Window.is_fullscreen(w: Window) -> bool { w.is_full }
+
+/// Fills the screen it is on, without a frame, or goes back to how it was. The change of size comes as an event.
+pub fn Window.set_fullscreen(mut w: Window, on: bool) needs { System } {
+    if std.os.target() is .Wasm || on == w.is_full { return }
+    w.is_full = on
+    match w.kind {
+        .Web => (),
+        .Win32 => fill_win32(w.id, on, mut w.before),
+        .X11 => w.x11.fill(w.display, w.id, on),
+        .Wayland => w.wayland.fill(on),
+        .AppKit => fill_appkit(w.instance, w.id),
     }
 }
 

@@ -3,6 +3,8 @@ namespace bgpu_window
 
 @derive(Copy) @repr(C) struct Message { hwnd: u64 = 0, message: u32 = 0, w: u64 = 0, l: u64 = 0, time: u32 = 0, x: i32 = 0, y: i32 = 0, more: u32 = 0 }
 @derive(Copy) @repr(C) struct WindowRect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+/// `MONITORINFO`: the whole of the screen, and then the part that the taskbar leaves.
+@derive(Copy) @repr(C) struct MonitorInfo { size: u32 = 40, left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0, work: WindowRect = WindowRect {}, flags: u32 = 0 }
 @derive(Copy) @repr(C) struct WindowClass {
     size: u32
     style: u32 = 0
@@ -51,6 +53,10 @@ pub extern service User32 {
     @target(os: "windows") fn show_window(hwnd: u64, how: i32) -> i32 = "ShowWindow"
     @target(os: "windows") fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
     @target(os: "windows") fn adjust_rect(mut r: WindowRect, style: u32, has_menu: i32) -> i32 = "AdjustWindowRect"
+    @target(os: "windows") fn window_rect(hwnd: u64, mut r: WindowRect) -> i32 = "GetWindowRect"
+    @target(os: "windows") fn set_window_long(hwnd: u64, what: i32, value: u64) -> u64 = "SetWindowLongPtrA"
+    @target(os: "windows") fn monitor_of(hwnd: u64, or_else: u32) -> u64 = "MonitorFromWindow"
+    @target(os: "windows") fn monitor_info(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoA"
     @target(os: "windows") fn client_rect(hwnd: u64, mut r: WindowRect) -> i32 = "GetClientRect"
     @target(os: "windows") fn peek_message(mut m: Message, hwnd: u64, first: u32, last: u32, how: u32) -> i32 = "PeekMessageW"
     @target(os: "windows") fn translate_message(m: Message) -> i32 = "TranslateMessage"
@@ -123,6 +129,23 @@ fn resize_win32(id: u64, width: u32, height: u32) needs { User32 } {
     }
 }
 
+/// Without a frame and over the whole screen it is on, or back to where it was, which `before` keeps.
+fn fill_win32(id: u64, on: bool, mut before: WindowRect) needs { User32 } {
+    if std.os.target() is std.os.Os.Windows {
+        // `GWL_STYLE`, with `WS_VISIBLE`, and with `WS_POPUP` when it has no frame. The size tells Windows that the frame changed.
+        if on {
+            let _ = User32.window_rect(id, mut before)
+            let info = MonitorInfo { size: std.mem.size_of<MonitorInfo>().to_u32() }
+            if User32.monitor_info(User32.monitor_of(id, 2), mut info) == 0 { return }
+            let _ = User32.set_window_long(id, -16, 0x9000_0000)
+            let _ = User32.set_window_pos(id, 0, info.left, info.top, info.right - info.left, info.bottom - info.top, 0x34)
+        } else {
+            let _ = User32.set_window_long(id, -16, (OVERLAPPED_WINDOW | 0x1000_0000).to_u64())
+            let _ = User32.set_window_pos(id, 0, before.left, before.top, before.right - before.left, before.bottom - before.top, 0x34)
+        }
+    }
+}
+
 /// The mouse is held while the window is the one in front.
 fn settle_win32_mouse(id: u64, mut m: Mouse) needs { User32 } {
     if std.os.target() is std.os.Os.Windows {
@@ -191,8 +214,8 @@ fn event_of(m: Message) -> Option<Event> {
     match m.message {
         0x8001 => .Some(.CloseRequested),
         0x8002 => .Some(.Resized { width: (m.l & 0xFFFF).to_u32(), height: ((m.l >> 16) & 0xFFFF).to_u32() }),
-        0x100 | 0x104 => .Some(.Key { key: win32_key(m.w), pressed: true }),
-        0x101 | 0x105 => .Some(.Key { key: win32_key(m.w), pressed: false }),
+        0x100 | 0x104 => .Some(.Key { key: win32_key(m.w, m.l), pressed: true }),
+        0x101 | 0x105 => .Some(.Key { key: win32_key(m.w, m.l), pressed: false }),
         0x102 => if is_written(m.w.to_u32()) { .Some(.Text(m.w.to_u32())) } else { .None },
         0x200 => .Some(.MouseMoved { x: low(m.l).to_f32(), y: high(m.l).to_f32() }),
         0x201 => .Some(.MouseButton { button: .Left, pressed: true }),
@@ -201,13 +224,19 @@ fn event_of(m: Message) -> Option<Event> {
         0x205 => .Some(.MouseButton { button: .Right, pressed: false }),
         0x207 => .Some(.MouseButton { button: .Middle, pressed: true }),
         0x208 => .Some(.MouseButton { button: .Middle, pressed: false }),
+        0x20B | 0x20C if high(m.w) == 1 || high(m.w) == 2 => .Some(.MouseButton { button: .Other((high(m.w) + 2).to_u8()), pressed: m.message == 0x20B }),
         0x20A => .Some(.Scrolled(high(m.w).to_f32() / 120.0)),
         _ => .None,
     }
 }
 
-priv fn win32_key(code: u64) -> Key {
+priv fn win32_key(code: u64, more: u64) -> Key {
     let c = code.to_u32()
+    // The ones on the right have their own number, but the message doesn't give it: Shift by its place, the others by a bit.
+    let is_far = more & 0x100_0000 != 0
+    if c == 0x10 && (more >> 16) & 0xFF == 0x36 { return .Other(0xA1) }
+    if c == 0x11 && is_far { return .Other(0xA3) }
+    if c == 0x12 && is_far { return .Other(0xA5) }
     if (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) { return .Char(c.to_u8()) }
     match c {
         0x1B => .Escape,

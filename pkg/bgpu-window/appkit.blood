@@ -168,6 +168,14 @@ fn resize_appkit(library: u64, view_: u64, width: u32, height: u32) needs { AppK
     s.close_pool(pool)
 }
 
+/// macOS has one order for both ways.
+fn fill_appkit(library: u64, view_: u64) needs { AppKit } {
+    let s = Sender.new(library)
+    let pool = s.open_pool()
+    s.set(s.get(view_, c"window"), c"toggleFullScreen:", 0)
+    s.close_pool(pool)
+}
+
 priv fn Sender.resize(s: Sender, window: u64, width: u32, height: u32) needs { AppKit } {
     let scale = s.get_f64(window, c"backingScaleFactor")
     AppKit.set_size(s.send, window, s.selector(c"setContentSize:"), width.to_f64() / scale, height.to_f64() / scale)
@@ -321,7 +329,7 @@ priv fn Sender.button_of(s: Sender, event: u64, pressed: bool) -> Option<Event> 
     match s.get(event, c"type") {
         1 | 2 => .Some(.MouseButton { button: .Left, pressed }),
         3 | 4 => .Some(.MouseButton { button: .Right, pressed }),
-        _ => if s.get(event, c"buttonNumber") == 2 { .Some(.MouseButton { button: .Middle, pressed }) } else { .None },
+        _ => match s.get(event, c"buttonNumber") { 2 => .Some(.MouseButton { button: .Middle, pressed }), 3 => .Some(.MouseButton { button: .Other(3), pressed }), 4 => .Some(.MouseButton { button: .Other(4), pressed }), _ => .None },
     }
 }
 
@@ -340,9 +348,9 @@ priv fn appkit_key(code: u16, letter: u16) -> Key {
         124 => .Right,
         125 => .Down,
         126 => .Up,
-        56 | 60 => .Shift,
-        59 | 62 => .Control,
-        58 | 61 => .Alt,
+        56 => .Shift,
+        59 => .Control,
+        58 => .Alt,
         _ => .Other(code.to_u32()),
     }
 }

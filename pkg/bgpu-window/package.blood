@@ -9,7 +9,7 @@ Package {
     caps: [.Env]
     ffi: Ffi {
         symbols: [
-            "GetModuleHandleA", "RegisterClassExA", "CreateWindowExA", "DestroyWindow", "DefWindowProcA", "ShowWindow", "SetWindowPos", "AdjustWindowRect", "GetClientRect", "PeekMessageW", "TranslateMessage",
+            "GetModuleHandleA", "RegisterClassExA", "CreateWindowExA", "DestroyWindow", "DefWindowProcA", "ShowWindow", "SetWindowPos", "AdjustWindowRect", "GetClientRect", "GetWindowRect", "SetWindowLongPtrA", "MonitorFromWindow", "GetMonitorInfoA", "PeekMessageW", "TranslateMessage",
             "DispatchMessageW", "LoadCursorA", "PostMessageA", "RegisterRawInputDevices", "GetRawInputData", "ClipCursor", "ShowCursor", "ClientToScreen", "GetForegroundWindow", "bgpu_window_*", "dlopen", "dlsym", "@indirect", "calloc", "realloc", "free", "memcpy", "strncpy", "mmap",
             "munmap", "close", "poll",
         ]

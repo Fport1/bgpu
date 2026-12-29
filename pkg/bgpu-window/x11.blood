@@ -15,6 +15,7 @@ pub extern service Unix {
     @indirect fn set_protocols(f: u64, display: u64, window: u64, @ptr mut atoms: [u64], count: i32) -> i32
     @indirect fn next(f: u64, display: u64, window: u64, mask: i64, @ptr mut event: [u32]) -> i32
     @indirect fn next_typed(f: u64, display: u64, window: u64, kind: i32, @ptr mut event: [u32]) -> i32
+    @indirect fn send(f: u64, display: u64, window: u64, to_children: i32, mask: i64, @ptr mut event: [u32]) -> i32
     @indirect fn keysym(f: u64, @ptr mut event: [u32], index: i32) -> u64
     @indirect fn text(f: u64, @ptr mut event: [u32], @ptr mut buffer: [u8], room: i32, @ptr mut sym: [u64], compose: u64) -> i32
     @indirect fn bitmap(f: u64, display: u64, window: u64, @ptr bits: [u8], w: u32, h: u32) -> u64
@@ -78,6 +79,25 @@ fn X11.resize(x: X11, display: u64, id: u64, width: u32, height: u32) needs { Un
     let _ = Unix.call(symbol(x.library, c"XFlush"), display)
 }
 
+/// Asks whoever draws the frames, with the message that they all understand.
+fn X11.fill(x: X11, display: u64, id: u64, on: bool) needs { Unix } {
+    let intern = symbol(x.library, c"XInternAtom")
+    let (state, full) = (Unix.atom(intern, display, c"_NET_WM_STATE", 0), Unix.atom(intern, display, c"_NET_WM_STATE_FULLSCREEN", 0))
+    // `XClientMessageEvent`, by its places in words on 64 bits: its kind, the window, the message, its format and what it says.
+    let e: [u32; 48] = [0; 48]
+    e[0] = 33
+    e[8] = (id & 0xFFFF_FFFF).to_u32()
+    e[10] = (state & 0xFFFF_FFFF).to_u32()
+    e[12] = 32
+    e[14] = if on { 1 } else { 0 }
+    e[16] = (full & 0xFFFF_FFFF).to_u32()
+    // A normal program.
+    e[20] = 1
+    let root = Unix.call(symbol(x.library, c"XDefaultRootWindow"), display)
+    let _ = Unix.send(symbol(x.library, c"XSendEvent"), display, root, 0, 0x18_0000, mut e)
+    let _ = Unix.call(symbol(x.library, c"XFlush"), display)
+}
+
 /// The pointer is grabbed and brought back to the center whenever it left it.
 fn X11.settle_mouse(x: X11, display: u64, id: u64, width: u32, height: u32, mut m: Mouse) needs { Unix } {
     let on = m.is_wanted && m.has_keyboard && width > 0 && height > 0
@@ -131,6 +151,8 @@ fn X11.next_event(x: X11, display: u64, id: u64, width: u32, height: u32, mut m:
                 1 => .Some(.MouseButton { button: .Left, pressed: e[0] == 4 }),
                 2 => .Some(.MouseButton { button: .Middle, pressed: e[0] == 4 }),
                 3 => .Some(.MouseButton { button: .Right, pressed: e[0] == 4 }),
+                8 => .Some(.MouseButton { button: .Other(3), pressed: e[0] == 4 }),
+                9 => .Some(.MouseButton { button: .Other(4), pressed: e[0] == 4 }),
                 // The wheel is two buttons.
                 4 => if e[0] == 4 { .Some(.Scrolled(1.0)) } else { .None },
                 5 => if e[0] == 4 { .Some(.Scrolled(-1.0)) } else { .None },
@@ -182,9 +204,9 @@ fn x11_key(sym: u32) -> Key {
         0xFF52 => .Up,
         0xFF53 => .Right,
         0xFF54 => .Down,
-        0xFFE1 | 0xFFE2 => .Shift,
-        0xFFE3 | 0xFFE4 => .Control,
-        0xFFE9 | 0xFFEA => .Alt,
+        0xFFE1 => .Shift,
+        0xFFE3 => .Control,
+        0xFFE9 => .Alt,
         _ => .Other(sym),
     }
 }

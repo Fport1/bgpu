@@ -391,6 +391,8 @@ priv fn Wayland.event_of(mut w: Wayland, e: Raw, width: u32, height: u32) -> Opt
                 0x110 => .Some(.MouseButton { button: .Left, pressed: e.arg(3) == 1 }),
                 0x111 => .Some(.MouseButton { button: .Right, pressed: e.arg(3) == 1 }),
                 0x112 => .Some(.MouseButton { button: .Middle, pressed: e.arg(3) == 1 }),
+                0x113 => .Some(.MouseButton { button: .Other(3), pressed: e.arg(3) == 1 }),
+                0x114 => .Some(.MouseButton { button: .Other(4), pressed: e.arg(3) == 1 }),
                 _ => .None,
             },
             // A step of a wheel is 10, down if positive.
@@ -459,6 +461,9 @@ fn Wayland.resize(mut w: Wayland, width: u32, height: u32) {
     w.asked = w.own
     w.has_new_size = true
 }
+
+/// The compositor answers with the size.
+fn Wayland.fill(w: Wayland, on: bool) needs { Unix } { if on { w.request(w.toplevel, 11, [0]) } else { w.request(w.toplevel, 12, [0]) } }
 
 fn Wayland.close(w: Wayland) needs { Unix, Memory } {
     let destroy = symbol(w.library, c"wl_proxy_destroy")
