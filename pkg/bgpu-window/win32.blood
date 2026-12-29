@@ -251,6 +251,11 @@ fn next_win32_event(id: u64, is_mouse_held: bool) -> Option<Event> needs { User3
         while User32.peek_message(mut m, id, 0, 0, 1) != 0 {
             // Windows answers with what the key writes, as another message.
             if m.message == 0x100 || m.message == 0x104 { let _ = User32.translate_message(m) }
+            // A character past the first 65,536, such as an emoji, comes as two halves, one message each.
+            if m.message == 0x102 && m.w >= 0xD800 && m.w < 0xDC00 {
+                let rest = Message {}
+                if User32.peek_message(mut rest, id, 0x102, 0x102, 1) != 0 { if rest.w >= 0xDC00 && rest.w < 0xE000 { m.w = 0x1_0000 + ((m.w - 0xD800) << 10) + (rest.w - 0xDC00) } }
+            }
             // `WM_INPUT`, which Windows frees when it gets it back, and the place of a pointer that is held.
             let found: Option<Event> = if m.message == 0xFF && is_mouse_held { raw_motion(m.l) } else if m.message == 0x200 && is_mouse_held { .None } else { event_of(m) }
             if found is .Some(e) {
