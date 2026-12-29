@@ -52,8 +52,9 @@ pub extern service User32 {
     @target(os: "windows") fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
     @target(os: "windows") fn adjust_rect(mut r: WindowRect, style: u32, has_menu: i32) -> i32 = "AdjustWindowRect"
     @target(os: "windows") fn client_rect(hwnd: u64, mut r: WindowRect) -> i32 = "GetClientRect"
-    @target(os: "windows") fn peek_message(mut m: Message, hwnd: u64, first: u32, last: u32, how: u32) -> i32 = "PeekMessageA"
-    @target(os: "windows") fn dispatch_message(m: Message) -> i64 = "DispatchMessageA"
+    @target(os: "windows") fn peek_message(mut m: Message, hwnd: u64, first: u32, last: u32, how: u32) -> i32 = "PeekMessageW"
+    @target(os: "windows") fn translate_message(m: Message) -> i32 = "TranslateMessage"
+    @target(os: "windows") fn dispatch_message(m: Message) -> i64 = "DispatchMessageW"
     @target(os: "windows") fn load_cursor(instance: u64, name: u64) -> u64 = "LoadCursorA"
     @target(os: "windows") fn post_message(hwnd: u64, message: u32, w: u64, l: u64) -> i32 = "PostMessageA"
     @target(os: "windows") fn default_procedure(hwnd: u64, message: u32, w: u64, l: u64) -> i64 = "DefWindowProcA"
@@ -167,6 +168,8 @@ fn next_win32_event(id: u64, is_mouse_held: bool) -> Option<Event> needs { User3
     if std.os.target() is std.os.Os.Windows {
         let m = Message {}
         while User32.peek_message(mut m, id, 0, 0, 1) != 0 {
+            // Windows answers with what the key writes, as another message.
+            if m.message == 0x100 || m.message == 0x104 { let _ = User32.translate_message(m) }
             // `WM_INPUT`, which Windows frees when it gets it back, and the place of a pointer that is held.
             let found: Option<Event> = if m.message == 0xFF && is_mouse_held { raw_motion(m.l) } else if m.message == 0x200 && is_mouse_held { .None } else { event_of(m) }
             if found is .Some(e) {
@@ -190,6 +193,7 @@ fn event_of(m: Message) -> Option<Event> {
         0x8002 => .Some(.Resized { width: (m.l & 0xFFFF).to_u32(), height: ((m.l >> 16) & 0xFFFF).to_u32() }),
         0x100 | 0x104 => .Some(.Key { key: win32_key(m.w), pressed: true }),
         0x101 | 0x105 => .Some(.Key { key: win32_key(m.w), pressed: false }),
+        0x102 => if is_written(m.w.to_u32()) { .Some(.Text(m.w.to_u32())) } else { .None },
         0x200 => .Some(.MouseMoved { x: low(m.l).to_f32(), y: high(m.l).to_f32() }),
         0x201 => .Some(.MouseButton { button: .Left, pressed: true }),
         0x202 => .Some(.MouseButton { button: .Left, pressed: false }),

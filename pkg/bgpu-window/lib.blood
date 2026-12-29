@@ -47,6 +47,9 @@ pub fn Error.text(e: Error) -> str { e.message.clone() }
     CloseRequested,
     Resized { width: u32, height: u32 },
     Key { key: Key, pressed: bool },
+    /// A character that the person wrote, with Shift and what their layout asks for, by its number in Unicode. It comes after
+    /// the key that wrote it. Not in a browser.
+    Text(u32),
     MouseMoved { x: f32, y: f32 },
     /// How far the mouse went, to the right and down, while [[Window.hold_mouse]] holds it. On Windows, in the units of the
     /// mouse itself, without the acceleration of the pointer; elsewhere, in pixels.
@@ -80,6 +83,8 @@ pub linear struct Window {
     priv height: u32
     priv asked_to_close: bool = false
     priv mouse: Mouse = Mouse {}
+    /// What the last key wrote, until it is told of.
+    priv typed: u32 = 0
     priv own: Own = Own {}
 }
 @derive(Copy) priv enum Kind { Win32, X11, Wayland, AppKit, Web }
@@ -220,14 +225,22 @@ pub fn Window.next_event(mut w: Window) -> Option<Event> needs { System } {
     e
 }
 
+/// Whether it is a character, and not a control or one of the numbers that systems give to keys that write nothing.
+fn is_written(c: u32) -> bool { c >= 0x20 && !(c >= 0x7F && c < 0xA0) && !(c >= 0xD800 && c < 0xF900) && c < 0x11_0000 }
+
+test "keys that write nothing are no text" {
+    assert(is_written(0x61) && is_written(0xF1) && is_written(0x20AC))
+    assert(!is_written(8) && !is_written(0x7F) && !is_written(0xF702))
+}
+
 priv fn Window.next_native_event(mut w: Window) -> Option<Event> needs { System } {
     w.settle_mouse()
     match w.kind {
         .Web => .None,
         .Win32 => next_win32_event(w.id, w.mouse.is_held),
-        .X11 => w.x11.next_event(w.display, w.id, w.width, w.height, mut w.mouse),
+        .X11 => w.x11.next_event(w.display, w.id, w.width, w.height, mut w.mouse, mut w.typed),
         .Wayland => w.wayland.next_event(w.width, w.height),
-        .AppKit => next_appkit_event(w.instance, w.id, w.width, w.height, w.mouse.is_held),
+        .AppKit => next_appkit_event(w.instance, w.id, w.width, w.height, w.mouse.is_held, mut w.typed),
     }
 }
 

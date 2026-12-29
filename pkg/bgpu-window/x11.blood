@@ -16,6 +16,7 @@ pub extern service Unix {
     @indirect fn next(f: u64, display: u64, window: u64, mask: i64, @ptr mut event: [u32]) -> i32
     @indirect fn next_typed(f: u64, display: u64, window: u64, kind: i32, @ptr mut event: [u32]) -> i32
     @indirect fn keysym(f: u64, @ptr mut event: [u32], index: i32) -> u64
+    @indirect fn text(f: u64, @ptr mut event: [u32], @ptr mut buffer: [u8], room: i32, @ptr mut sym: [u64], compose: u64) -> i32
     @indirect fn bitmap(f: u64, display: u64, window: u64, @ptr bits: [u8], w: u32, h: u32) -> u64
     @indirect fn cursor(f: u64, display: u64, source: u64, mask: u64, @ptr mut front: [u64], @ptr mut back: [u64], x: u32, y: u32) -> u64
     @indirect fn grab_pointer(f: u64, display: u64, window: u64, also_ours: i32, mask: u32, pointer_mode: i32, keyboard_mode: i32, confine_to: u64, cursor: u64, time: u64) -> i32
@@ -113,7 +114,12 @@ priv fn X11.warp(x: X11, display: u64, id: u64, to_x: i32, to_y: i32) needs { Un
 
 /// `width` and `height` are the last ones known, for X11 also tells when the window only moves. What came for other windows of
 /// the connection is left for them.
-fn X11.next_event(x: X11, display: u64, id: u64, width: u32, height: u32, mut m: Mouse) -> Option<Event> needs { Unix } {
+fn X11.next_event(x: X11, display: u64, id: u64, width: u32, height: u32, mut m: Mouse, mut typed: u32) -> Option<Event> needs { Unix } {
+    if typed != 0 {
+        let c = typed
+        typed = 0
+        return .Some(.Text(c))
+    }
     let center = ((width / 2).to_i32(), (height / 2).to_i32())
     // `XEvent`, by its places in words on 64 bits.
     let e: [u32; 48] = [0; 48]
@@ -140,10 +146,27 @@ fn X11.next_event(x: X11, display: u64, id: u64, width: u32, height: u32, mut m:
             33 => if e[14].to_u64() == x.delete_atom { .Some(.CloseRequested) } else { .None },
             _ => .None,
         }
+        if e[0] == 2 {
+            let (buffer, sym): ([u8; 16], [u64; 1]) = ([0; 16], [0])
+            let _ = Unix.text(symbol(x.library, c"XLookupString"), mut e, mut buffer, 16, mut sym, 0)
+            typed = x11_text((sym[0] & 0xFFFF_FFFF).to_u32())
+        }
         if found is .Some { return found }
     }
     if m.is_held && (m.x, m.y) != center { x.warp(display, id, center.0, center.1) }
     .None
+}
+
+/// What a symbol writes: those of Latin 1 are as they are, others have their number in Unicode with a mark, and the euro is old.
+fn x11_text(sym: u32) -> u32 {
+    let c = if sym == 0x20AC { 0x20AC } else if sym < 0x100 { sym } else if sym >= 0x100_0000 && sym < 0x111_0000 { sym - 0x100_0000 } else if sym >= 0xFFAA && sym <= 0xFFB9 { sym - 0xFF80 } else { 0u32 }
+    if is_written(c) { c } else { 0 }
+}
+
+test "symbols of X11 write what they should" {
+    assert(x11_text(0x61) == 0x61 && x11_text(0xF1) == 0xF1 && x11_text(0x100_20AC) == 0x20AC)
+    // Return, and the 7 of the keypad.
+    assert(x11_text(0xFF0D) == 0 && x11_text(0xFFB7) == 0x37)
 }
 
 fn x11_key(sym: u32) -> Key {

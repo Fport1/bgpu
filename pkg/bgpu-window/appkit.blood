@@ -223,7 +223,12 @@ fn settle_appkit_mouse(library: u64, view_: u64, mut m: Mouse) needs { AppKit } 
 }
 
 /// `width` and `height` are the last ones known.
-fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32, is_mouse_held: bool) -> Option<Event> needs { AppKit } {
+fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32, is_mouse_held: bool, mut typed: u32) -> Option<Event> needs { AppKit } {
+    if typed != 0 {
+        let c = typed
+        typed = 0
+        return .Some(.Text(c))
+    }
     let s = Sender.new(library)
     let pool = s.open_pool()
     s.sort_events()
@@ -233,6 +238,7 @@ fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32, is_mouse
     while found is .None && s.get(events, c"count") != 0 {
         let first = AppKit.get_at(s.send, events, s.selector(c"objectAtIndex:"), 0)
         found = if first == s.get(window, c"delegate") { .Some(.CloseRequested) } else { s.event_of(window, first, is_mouse_held) }
+        if first != s.get(window, c"delegate") { typed = s.text_of(first) }
         // The array is what keeps it.
         s.set(events, c"removeObjectAtIndex:", 0)
     }
@@ -242,6 +248,15 @@ fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32, is_mouse
     }
     s.close_pool(pool)
     found
+}
+
+/// What a key wrote, or zero. With Command it is an order and not text.
+priv fn Sender.text_of(s: Sender, event: u64) -> u32 needs { AppKit } {
+    if s.get(event, c"type") != KEY_DOWN || s.get(event, c"modifierFlags") & 0x10_0000 != 0 { return 0 }
+    let text = s.get(event, c"characters")
+    if s.get(text, c"length") == 0 { return 0 }
+    let c = AppKit.get_at(s.send, text, s.selector(c"characterAtIndex:"), 0).to_u16().to_u32()
+    if is_written(c) { c } else { 0 }
 }
 
 /// Some of `NSEventType`.
