@@ -53,6 +53,17 @@ pub extern service User32 {
     @target(os: "windows") fn show_window(hwnd: u64, how: i32) -> i32 = "ShowWindow"
     @target(os: "windows") fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
     @target(os: "windows") fn adjust_rect(mut r: WindowRect, style: u32, has_menu: i32) -> i32 = "AdjustWindowRect"
+    @target(os: "windows") fn open_clipboard(hwnd: u64) -> i32 = "OpenClipboard"
+    @target(os: "windows") fn empty_clipboard() -> i32 = "EmptyClipboard"
+    @target(os: "windows") fn close_clipboard() -> i32 = "CloseClipboard"
+    @target(os: "windows") fn put_clipboard(format: u32, handle: u64) -> u64 = "SetClipboardData"
+    @target(os: "windows") fn look_clipboard(format: u32) -> u64 = "GetClipboardData"
+    @target(os: "windows") fn take_memory(flags: u32, size: u64) -> u64 = "GlobalAlloc"
+    @target(os: "windows") fn lock_memory(handle: u64) -> u64 = "GlobalLock"
+    @target(os: "windows") fn unlock_memory(handle: u64) -> i32 = "GlobalUnlock"
+    @target(os: "windows") fn memory_size(handle: u64) -> u64 = "GlobalSize"
+    @target(os: "windows") fn copy_to(to: u64, @ptr from_: [u16], size: u64) = "RtlMoveMemory"
+    @target(os: "windows") fn copy_from(@ptr mut to: [u16], from_: u64, size: u64) = "RtlMoveMemory"
     @target(os: "windows") fn window_rect(hwnd: u64, mut r: WindowRect) -> i32 = "GetWindowRect"
     @target(os: "windows") fn set_window_long(hwnd: u64, what: i32, value: u64) -> u64 = "SetWindowLongPtrA"
     @target(os: "windows") fn monitor_of(hwnd: u64, or_else: u32) -> u64 = "MonitorFromWindow"
@@ -144,6 +155,53 @@ fn fill_win32(id: u64, on: bool, mut before: WindowRect) needs { User32 } {
             let _ = User32.set_window_pos(id, 0, before.left, before.top, before.right - before.left, before.bottom - before.top, 0x34)
         }
     }
+}
+
+/// Text goes to the clipboard as `CF_UNICODETEXT`: two bytes a unit, and a zero at the end.
+fn copy_win32(id: u64, text: str) needs { User32 } {
+    if std.os.target() is std.os.Os.Windows {
+        let units: Vec<u16> = []
+        for c in text.chars() {
+            let n: u32 = c
+            if n < 0x1_0000 { units.push(n.to_u16()) } else {
+                units.push((0xD800 + ((n - 0x1_0000) >> 10)).to_u16())
+                units.push((0xDC00 + ((n - 0x1_0000) & 0x3FF)).to_u16())
+            }
+        }
+        units.push(0)
+        if User32.open_clipboard(id) == 0 { return }
+        let _ = User32.empty_clipboard()
+        // `GMEM_MOVEABLE`. From then on it belongs to the clipboard.
+        let handle = User32.take_memory(2, units.len() * 2)
+        if handle != 0 {
+            User32.copy_to(User32.lock_memory(handle), units, units.len() * 2)
+            let _ = User32.unlock_memory(handle)
+            let _ = User32.put_clipboard(13, handle)
+        }
+        let _ = User32.close_clipboard()
+    }
+}
+
+fn pasted_win32(id: u64) -> str needs { User32 } {
+    let out: Vec<u32> = []
+    if std.os.target() is std.os.Os.Windows {
+        if User32.open_clipboard(id) == 0 { return "" }
+        let handle = User32.look_clipboard(13)
+        if handle != 0 {
+            let size = User32.memory_size(handle) / 2
+            let units: Vec<u16> = Vec.filled(size, 0u16)
+            User32.copy_from(mut units, User32.lock_memory(handle), size * 2)
+            let _ = User32.unlock_memory(handle)
+            let high: u32 = 0
+            for u in units {
+                if u == 0 { break }
+                let n = u.to_u32()
+                if n >= 0xD800 && n < 0xDC00 { high = n } else if n >= 0xDC00 && n < 0xE000 { out.push(0x1_0000 + ((high - 0xD800) << 10) + (n - 0xDC00)) } else { out.push(n) }
+            }
+        }
+        let _ = User32.close_clipboard()
+    }
+    text_of_codes(out)
 }
 
 /// The mouse is held while the window is the one in front.

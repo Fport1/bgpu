@@ -84,6 +84,7 @@ pub linear struct Window {
     priv width: u32
     priv height: u32
     priv asked_to_close: bool = false
+    priv copied: str = ""
     /// Whether it fills the screen, and where it was before.
     priv is_full: bool = false
     priv before: WindowRect = WindowRect {}
@@ -260,6 +261,41 @@ pub fn Window.resize(mut w: Window, width: u32, height: u32) needs { System } {
         .AppKit => resize_appkit(w.instance, w.id, width, height),
     }
 }
+
+/// Puts text on the clipboard of the system. On Linux and in browsers, for now, only this window finds it again.
+pub fn Window.set_clipboard(mut w: Window, text: str) needs { System } {
+    w.copied = text.clone()
+    if std.os.target() is .Wasm { return }
+    match w.kind { .Win32 => copy_win32(w.id, text), .AppKit => copy_appkit(w.instance, text), _ => () }
+}
+
+/// The text on the clipboard, or nothing.
+pub fn Window.clipboard(w: Window) -> str needs { System } {
+    if std.os.target() is .Wasm { return w.copied.clone() }
+    match w.kind { .Win32 => pasted_win32(w.id), .AppKit => pasted_appkit(w.instance), _ => w.copied.clone() }
+}
+
+fn text_of_codes(codes: Vec<u32>) -> str {
+    let out: Vec<u8> = []
+    for c in codes {
+        if c < 0x80 { out.push(c.to_u8()) } else if c < 0x800 {
+            out.push((0xC0 | (c >> 6)).to_u8())
+            out.push((0x80 | (c & 63)).to_u8())
+        } else if c < 0x1_0000 {
+            out.push((0xE0 | (c >> 12)).to_u8())
+            out.push((0x80 | ((c >> 6) & 63)).to_u8())
+            out.push((0x80 | (c & 63)).to_u8())
+        } else {
+            out.push((0xF0 | (c >> 18)).to_u8())
+            out.push((0x80 | ((c >> 12) & 63)).to_u8())
+            out.push((0x80 | ((c >> 6) & 63)).to_u8())
+            out.push((0x80 | (c & 63)).to_u8())
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+test "codes become text" { assert(text_of_codes([0x61, 0xF1, 0x20AC, 0x1F600]) == "añ€😀") }
 
 /// Whether it fills the screen it is on.
 pub fn Window.is_fullscreen(w: Window) -> bool { w.is_full }

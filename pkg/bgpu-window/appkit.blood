@@ -168,6 +168,34 @@ fn resize_appkit(library: u64, view_: u64, width: u32, height: u32) needs { AppK
     s.close_pool(pool)
 }
 
+fn copy_appkit(library: u64, text: str) needs { AppKit } {
+    let s = Sender.new(library)
+    let pool = s.open_pool()
+    let board = s.get(s.class_of(c"NSPasteboard"), c"generalPasteboard")
+    let _ = s.get(board, c"clearContents")
+    let string = AppKit.new_text(s.send, s.class_of(c"NSString"), s.selector(c"stringWithUTF8String:"), ended(text))
+    let array = s.get(s.class_of(c"NSMutableArray"), c"array")
+    s.set(array, c"addObject:", string)
+    s.set(board, c"writeObjects:", array)
+    s.close_pool(pool)
+}
+
+fn pasted_appkit(library: u64) -> str needs { AppKit } {
+    let s = Sender.new(library)
+    let pool = s.open_pool()
+    let board = s.get(s.class_of(c"NSPasteboard"), c"generalPasteboard")
+    let kind = AppKit.new_text(s.send, s.class_of(c"NSString"), s.selector(c"stringWithUTF8String:"), ended("public.utf8-plain-text"))
+    let string = AppKit.get_at(s.send, board, s.selector(c"stringForType:"), kind)
+    let out: Vec<u32> = []
+    let high: u32 = 0
+    for i in 0..(if string == 0 { 0u64 } else { s.get(string, c"length") }) {
+        let n = AppKit.get_at(s.send, string, s.selector(c"characterAtIndex:"), i).to_u16().to_u32()
+        if n >= 0xD800 && n < 0xDC00 { high = n } else if n >= 0xDC00 && n < 0xE000 { out.push(0x1_0000 + ((high - 0xD800) << 10) + (n - 0xDC00)) } else { out.push(n) }
+    }
+    s.close_pool(pool)
+    text_of_codes(out)
+}
+
 /// macOS has one order for both ways.
 fn fill_appkit(library: u64, view_: u64) needs { AppKit } {
     let s = Sender.new(library)
