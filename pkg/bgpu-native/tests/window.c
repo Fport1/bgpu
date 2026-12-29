@@ -59,8 +59,17 @@ int main(int n, char **v) {
     WGPUSurfaceConfiguration config = { .nextInChain = &cx.chain, .device = d, .format = format, .usage = WGPUTextureUsage_RenderAttachment, .width = 320, .height = 200, .presentMode = WGPUPresentMode_Fifo };
     wgpuSurfaceConfigure(s, &config);
     int shown = 0;
+    WGPUTextureView kept = NULL;
     for (int k = 0; k < 12; k++) {
-        if (k == 6) { config.width = 160; wgpuSurfaceConfigure(s, &config); }
+        if (k == 6) {
+            config.width = 160;
+#ifndef _WIN32
+            // Vulkan can report the swapchain as outdated if its extent differs from the X window.
+            XResizeWindow(x, w, config.width, config.height);
+            XSync(x, False);
+#endif
+            wgpuSurfaceConfigure(s, &config);
+        }
         t = (WGPUSurfaceTexture)WGPU_SURFACE_TEXTURE_INIT;
         wgpuSurfaceGetCurrentTexture(s, &t);
         if (t.status == WGPUSurfaceGetCurrentTextureStatus_Outdated) { wgpuSurfaceConfigure(s, &config); continue; }
@@ -78,22 +87,67 @@ int main(int n, char **v) {
         wgpuRenderPassEncoderEnd(r);
         wgpuRenderPassEncoderRelease(r);
         submit(d, q, e);
-        wgpuTextureViewRelease(view);
+        if (k == 5) kept = wgpuTextureCreateView(t.texture, NULL);
+        // Every other view is still held when its frame is shown.
+        if (k % 2 == 0) wgpuTextureViewRelease(view);
         // One frame is given up and not shown. Vulkan only has it back when the surface is configured again, which is next.
         if (k != 5) { CHECK(wgpuSurfacePresent(s) == WGPUStatus_Success); shown++; }
+        if (k % 2 != 0) wgpuTextureViewRelease(view);
         wgpuTextureRelease(t.texture);
     }
     CHECK(shown >= 9, " but %d", shown);
+    if (kept) wgpuTextureViewRelease(kept);
     CHECK(errors.calls == 0, " but %s", errors.text);
+    // Destroy a frame after acquisition so that presentation itself fails.
+    config.width = 320;
+#ifndef _WIN32
+    XResizeWindow(x, w, config.width, config.height);
+    XSync(x, False);
+#endif
+    wgpuSurfaceConfigure(s, &config);
+    t = (WGPUSurfaceTexture)WGPU_SURFACE_TEXTURE_INIT;
+    wgpuSurfaceGetCurrentTexture(s, &t);
+    CHECK(t.texture != NULL, " but status %d", (int)t.status);
+    if (t.texture) {
+        wgpuTextureDestroy(t.texture);
+        CHECK(wgpuSurfacePresent(s) == WGPUStatus_Error);
+        CHECK(errors.calls == 1 && errors.kind == WGPUErrorType_Validation, " but %s", errors.text);
+        CHECK(wgpuSurfacePresent(s) == WGPUStatus_Error);
+        wgpuTextureRelease(t.texture);
+    }
     WGPUGlobalReport r;
     wgpuGenerateReport(i, &r);
     CHECK(r.surfaces.numAllocated == 1);
+    // Unconfigure with a frame outstanding. Its view outlives even the surface.
+    config.width = 320;
+    wgpuSurfaceConfigure(s, &config);
+    t = (WGPUSurfaceTexture)WGPU_SURFACE_TEXTURE_INIT;
+    wgpuSurfaceGetCurrentTexture(s, &t);
+    CHECK(t.texture != NULL);
+    if (!t.texture) return 1;
+    WGPUTextureView last = wgpuTextureCreateView(t.texture, NULL);
+    CHECK(last != NULL);
     wgpuSurfaceUnconfigure(s);
+    wgpuTextureRelease(t.texture);
     wgpuSurfaceGetCurrentTexture(s, &t);
     CHECK(!t.texture && t.status == WGPUSurfaceGetCurrentTextureStatus_Error);
+    // The window is free again: another surface of it can be configured, with another device.
+    WGPUSurface other = wgpuInstanceCreateSurface(i, &(WGPUSurfaceDescriptor){ .nextInChain = &from.chain });
+    Heard wrongs = { 0 };
+    WGPUDevice d2 = get_device(a, NULL, 0, NULL, &wrongs);
+    config.device = d2;
+    config.width = 320;
+    wgpuSurfaceConfigure(other, &config);
+    CHECK(wrongs.calls == 0, " but %s", wrongs.text);
+    wgpuSurfaceRelease(other);
+    wgpuDeviceRelease(d2);
     wgpuSurfaceRelease(s);
+    wgpuTextureViewRelease(last);
+    wgpuDevicePoll(d, 1, NULL);
+    CHECK(errors.calls == 1, " but %s", errors.text);
     wgpuGenerateReport(i, &r);
     CHECK(r.surfaces.numAllocated == 0);
+    CHECK(r.hub.textureViews.numKeptFromUser == 0);
     wgpuQueueRelease(q);
     wgpuDeviceRelease(d);
     wgpuAdapterRelease(a);

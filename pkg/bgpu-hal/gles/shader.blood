@@ -5,6 +5,7 @@ priv enum ShaderSource { Naga(bgpu_hal.NagaShader), Glsl(str) }
 
 struct ShaderModule {
     source: ShaderSource
+    checks: bgpu_types.ShaderRuntimeChecks
     name: Option<str>
     /// Never used twice, for the keys of programs.
     id: u32
@@ -24,7 +25,7 @@ fn Device.create_shader_module(d: Device, desc: bgpu_hal.ShaderModuleDescriptor,
         n
     })
     let name: Option<str> = if desc.label is .Some(text) { .Some(text.to_owned()) } else { .None }
-    let m = ShaderModule { source: move source, name: move name, id }
+    let m = ShaderModule { source: move source, checks: desc.runtime_checks, name: move name, id }
     bgpu_hal.ShaderModule { entry: std.sync.Shared.with_mutex(d.shaders, |mut t: bgpu_hal.dx12.SharedTable<ShaderModule>| -> u32 { t.insert(move m) }) }
 }
 
@@ -68,8 +69,7 @@ fn ProgramCache.delete_left(p: ProgramCache, c: Common) needs { bgpu_hal.Gpu } {
 
 /// The place of a program and its words, counted once more.
 priv fn ProgramCache.find(mut p: ProgramCache, key: Vec<u8>) -> Option<(u32, Vec<u32>)> {
-    let .Some(at) = p.places.get_view(key) else { return .None }
-    let place: u32 = at.to_owned()
+    let place = try { p.places.get(key)? } catch { std.NotFound { .. } => return .None }
     let .Some(old) = p.programs.remove(place) else { return .None }
     let Program { words, key: own, refs } = old
     let copy = words.clone()
@@ -96,6 +96,19 @@ fn ProgramCache.give_up(mut p: ProgramCache, place: u32) -> Option<u32> {
     let _ = p.places.remove(key)
     p.failures.clear()
     .Some(words[PROGRAM_NAME])
+}
+
+test "a cached program stays in its place until the last pipeline gives it up" {
+    let cache = ProgramCache.new()
+    let key: Vec<u8> = [1, 2]
+    let words: Vec<u32> = [17]
+    assert cache.find(key) is .None
+    let place = cache.add(key.clone(), words)
+    let .Some((found, copy)) = cache.find(key) else { return assert false }
+    assert found == place && copy == words
+    assert cache.give_up(place) is .None
+    assert cache.give_up(place) is .Some(17)
+    assert cache.find(key) is .None
 }
 
 // ---------------------------------------------------------------- making programs
@@ -204,7 +217,7 @@ fn Common.compile(c: Common, kind: bnaga.ShaderStage, source: str, label: Option
 }
 
 /// The GLSL of one entry point. What the program must know of it goes in `links`.
-priv fn Common.write_glsl(c: Common, s: bgpu_hal.NagaShader, stage: Stage, layout: LayoutOptions, multiview: Option<u32>, program: u32, mut links: Links) -> str needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.PipelineError } {
+priv fn Common.write_glsl(c: Common, s: bgpu_hal.NagaShader, checks: bgpu_types.ShaderRuntimeChecks, stage: Stage, layout: LayoutOptions, multiview: Option<u32>, program: u32, mut links: Links) -> str needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.PipelineError } {
     let stages = bgpu_hal.map_naga_stage(stage.kind)
     let name = stage.stage.entry_point.to_owned()
     let entry = bnaga.EntryPointName { stage: stage.kind, name: name.clone() }
@@ -212,21 +225,30 @@ priv fn Common.write_glsl(c: Common, s: bgpu_hal.NagaShader, stage: Stage, layou
         e => fail bgpu_hal.PipelineError.PipelineConstants { stages, why: e.text() }
     }
     match special {
-        .Some(x) => c.write_with(x.module, x.info, stage, layout, multiview, program, mut links)?,
-        .None => c.write_with(s.module, s.info, stage, layout, multiview, program, mut links)?,
+        .Some(x) => c.write_with(x.module, x.info, checks, stage, layout, multiview, program, mut links)?,
+        .None => c.write_with(s.module, s.info, checks, stage, layout, multiview, program, mut links)?,
     }
 }
 
-priv fn Common.write_with(c: Common, m: bnaga.Module, info: bnaga.ModuleInfo, stage: Stage, layout: LayoutOptions, multiview: Option<u32>, program: u32, mut links: Links) -> str needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.PipelineError } {
+/// Only desktop GL 4.3 and later can query the number of image levels. GL checks other accesses.
+fn ContextVersion.shader_bounds(v: ContextVersion, checks: bgpu_types.ShaderRuntimeChecks) -> bnaga.back.BoundsChecks {
+    let images = checks.bounds_checks && !v.is_es && v.at_least(4, 3)
+    bnaga.back.BoundsChecks { image_load: if images { .ReadZeroSkipWrite } else { .Unchecked } }
+}
+
+priv fn Common.write_with(c: Common, m: bnaga.Module, info: bnaga.ModuleInfo, checks: bgpu_types.ShaderRuntimeChecks, stage: Stage, layout: LayoutOptions, multiview: Option<u32>, program: u32, mut links: Links) -> str needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.PipelineError } {
     let stages = bgpu_hal.map_naga_stage(stage.kind)
     let name = stage.stage.entry_point.to_owned()
     let has_entry = false
     for e in m.entry_points { if e.stage == stage.kind && e.name == name { has_entry = true } }
     if !has_entry { fail bgpu_hal.PipelineError.EntryPoint(stage.kind) }
-    // The check of images asks for their levels, which only desktop OpenGL 4.3 has a function for. OpenGL itself checks the rest.
-    let bounds = bnaga.back.BoundsChecks { image_load: if !c.version.is_es && c.version.at_least(4, 3) { .ReadZeroSkipWrite } else { .Unchecked } }
+    let bounds = c.version.shader_bounds(checks)
     let views: Option<u32> = if multiview is .Some(mask) { .Some(mask.popcount()) } else { .None }
-    let how = bnaga.glsl_out.PipelineOptions { shader_stage: stage.kind, entry_point: name, multiview: views }
+    let how = bnaga.glsl_out.PipelineOptions {
+        shader_stage: stage.kind, entry_point: name, multiview: views,
+        force_loop_bounding: checks.force_loop_bounding, int_div_checks: checks.int_div_checks,
+        preserve_loop_values: true,
+    }
     let changes = stage.stage.zero_initialize_workgroup_memory != layout.shaders.zero_initialize_workgroup_memory
     let written = try {
         if changes {
@@ -331,7 +353,7 @@ priv fn Device.link_program(d: Device, program: u32, stages: [Stage], layout: La
         let made = d.with_module(stage.stage.module, |m: ShaderModule| -> Result<u32, bgpu_hal.PipelineError> {
             try {
                 let source = match m.source {
-                    .Naga(s) => c.write_glsl(s, stage, layout, multiview, program, mut links)?,
+                    .Naga(s) => c.write_glsl(s, m.checks, stage, layout, multiview, program, mut links)?,
                     .Glsl(text) => text.clone(),
                 }
                 let name: Option<view str> = if m.name is .Some(n) { .Some(n) } else { .None }
