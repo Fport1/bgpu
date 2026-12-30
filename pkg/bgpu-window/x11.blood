@@ -7,6 +7,7 @@ pub extern service Unix {
     @target(os: "linux") fn dlsym(library: u64, name: std.ffi.CStr) -> u64 = "dlsym"
     @indirect fn call(f: u64, a: u64) -> u64
     @indirect fn call2(f: u64, a: u64, b: u64) -> u64
+    @indirect fn call3(f: u64, a: u64, b: u64, c: u64) -> u64
     @indirect fn store_name(f: u64, display: u64, window: u64, @ptr name: [u8]) -> i32
     @indirect fn resize(f: u64, display: u64, window: u64, w: u32, h: u32) -> i32
     @indirect fn select(f: u64, display: u64, window: u64, mask: i64) -> i32
@@ -79,6 +80,15 @@ fn X11.close(x: X11, display: u64, id: u64) needs { Unix } {
 
 fn X11.resize(x: X11, display: u64, id: u64, width: u32, height: u32) needs { Unix } {
     let _ = Unix.resize(symbol(x.library, c"XResizeWindow"), display, id, width, height)
+    let _ = Unix.call(symbol(x.library, c"XFlush"), display)
+}
+
+fn X11.point(x: X11, display: u64, id: u64, p: Pointer) needs { Unix } {
+    // `XC_left_ptr`, `XC_hand2` and `XC_xterm`. The window keeps it after it is freed here.
+    let cursor = Unix.call2(symbol(x.library, c"XCreateFontCursor"), display, match p { .Arrow => 68, .Hand => 60, .Text => 152 })
+    if cursor == 0 { return }
+    let _ = Unix.call3(symbol(x.library, c"XDefineCursor"), display, id, cursor)
+    let _ = Unix.call2(symbol(x.library, c"XFreeCursor"), display, cursor)
     let _ = Unix.call(symbol(x.library, c"XFlush"), display)
 }
 

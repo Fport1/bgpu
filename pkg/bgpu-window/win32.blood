@@ -74,6 +74,12 @@ pub extern service User32 {
     @target(os: "windows") fn peek_message(mut m: Message, hwnd: u64, first: u32, last: u32, how: u32) -> i32 = "PeekMessageW"
     @target(os: "windows") fn translate_message(m: Message) -> i32 = "TranslateMessage"
     @target(os: "windows") fn dispatch_message(m: Message) -> i64 = "DispatchMessageW"
+    /// The first icon of the program itself, if it has one.
+    @target(os: "windows") fn load_icon(instance: u64, name: u64) -> u64 = "LoadIconA"
+    @target(os: "windows") fn set_look(hwnd: u64, what: u32, mut value: i32, size: u32) -> i32 = "DwmSetWindowAttribute"
+    @target(os: "windows") fn registry_number(root: u64, key: std.ffi.CStr, name: std.ffi.CStr, kinds: u32, kind: u64, mut value: u32, mut size: u32) -> i32 = "RegGetValueA"
+    @target(os: "windows") fn show_pointer(cursor: u64) -> u64 = "SetCursor"
+    @target(os: "windows") fn get_window_long(hwnd: u64, what: i32) -> u64 = "GetWindowLongPtrA"
     @target(os: "windows") fn load_cursor(instance: u64, name: u64) -> u64 = "LoadCursorA"
     @target(os: "windows") fn post_message(hwnd: u64, message: u32, w: u64, l: u64) -> i32 = "PostMessageA"
     @target(os: "windows") fn default_procedure(hwnd: u64, message: u32, w: u64, l: u64) -> i64 = "DefWindowProcA"
@@ -84,6 +90,7 @@ const OVERLAPPED_WINDOW: u32 = 0x00CF_0000
 /// Messages of ours, for what Windows only tells the procedure.
 const CLOSE_ASKED: u32 = 0x8001
 const SIZE_CHANGED: u32 = 0x8002
+const POINTER_CHANGED: u32 = 0x8003
 
 /// Windows calls it. What the program wants to know goes to the end of the queue, where [[Window.next_event]] finds it.
 @c_fn("bgpu_window_procedure")
@@ -95,12 +102,34 @@ pub fn window_procedure(hwnd: u64, message: u32, w: u64, l: u64) -> i64 {
                 let _ = User32.post_message(hwnd, CLOSE_ASKED, 0, 0)
                 return 0
             }
+            // `WM_SETCURSOR`, over the inside: the pointer that was chosen, which the window keeps in its `GWLP_USERDATA`.
+            if message == 0x20 && l & 0xFFFF == 1 {
+                let chosen = User32.get_window_long(hwnd, -21)
+                if chosen != 0 {
+                    let _ = User32.show_pointer(chosen)
+                    return 1
+                }
+            }
+            // `WM_SETTINGCHANGE`: the person may have gone from light to dark.
+            if message == 0x1A { follow_theme(hwnd) }
             // `WM_SIZE`.
             if message == 0x05 { let _ = User32.post_message(hwnd, SIZE_CHANGED, 0, l) }
             return User32.default_procedure(hwnd, message, w, l)
         }
     }
     0
+}
+
+/// The title bar goes as dark or as light as the person has their programs. macOS does it by itself.
+priv fn follow_theme(id: u64) needs { User32 } {
+    if std.os.target() is std.os.Os.Windows {
+        let (is_light, size): (u32, u32) = (1, 4)
+        // `HKEY_CURRENT_USER`, and only a number is welcome. Without the value, which older versions of Windows lack, it stays light.
+        let _ = User32.registry_number(0xFFFF_FFFF_8000_0001, c"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", c"AppsUseLightTheme", 0x10, 0, mut is_light, mut size)
+        // `DWMWA_USE_IMMERSIVE_DARK_MODE`.
+        let is_dark: i32 = if is_light == 0 { 1 } else { 0 }
+        let _ = User32.set_look(id, 20, mut is_dark, 4)
+    }
 }
 
 /// The size of the whole window whose inner part has this size.
@@ -115,7 +144,8 @@ fn open_win32(o: WindowOptions) -> Window needs { User32 } fails { Error } {
         let instance = User32.module_handle(0)
         let name = c"bgpu_window"
         // The arrow. A second window finds the class there already.
-        let class = WindowClass { size: std.mem.size_of<WindowClass>().to_u32(), procedure: User32.procedure().raw(), instance, cursor: User32.load_cursor(0, 32512), name: name.as_ptr() }
+        let icon = User32.load_icon(instance, 1)
+        let class = WindowClass { size: std.mem.size_of<WindowClass>().to_u32(), procedure: User32.procedure().raw(), instance, icon, cursor: User32.load_cursor(0, 32512), name: name.as_ptr() }
         let _ = User32.register_class(class)
         let title = ended(o.title)
         let (w, h) = outer_size(o.width, o.height)
@@ -123,6 +153,7 @@ fn open_win32(o: WindowOptions) -> Window needs { User32 } fails { Error } {
         let anywhere = (0x8000_0000u32).to_i32()
         let id = User32.create_window(0, name, title, OVERLAPPED_WINDOW, anywhere, anywhere, w, h, 0, 0, instance, 0)
         if id == 0 { fail Error { message: "Windows did not open a window" } }
+        follow_theme(id)
         // `SW_SHOW`, or `SW_SHOWNOACTIVATE`.
         let _ = User32.show_window(id, if o.takes_focus { 5 } else { 4 })
         let r = WindowRect {}
@@ -130,6 +161,16 @@ fn open_win32(o: WindowOptions) -> Window needs { User32 } fails { Error } {
         return Window { kind: .Win32, id, instance, width: (r.right - r.left).to_u32(), height: (r.bottom - r.top).to_u32() }
     }
     fail Error { message: "this is not Windows" }
+}
+
+fn point_win32(id: u64, p: Pointer) needs { User32 } {
+    if std.os.target() is std.os.Os.Windows {
+        // `IDC_ARROW`, `IDC_HAND` and `IDC_IBEAM`. They belong to the system, and nobody has to free them.
+        let cursor = User32.load_cursor(0, match p { .Arrow => 32512, .Hand => 32649, .Text => 32513 })
+        let _ = User32.set_window_long(id, -21, cursor)
+        // Windows asks again only when the mouse moves.
+        let _ = User32.post_message(id, POINTER_CHANGED, 0, 0)
+    }
 }
 
 fn close_win32(id: u64) needs { User32 } { if std.os.target() is std.os.Os.Windows { let _ = User32.destroy_window(id) } }

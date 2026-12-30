@@ -39,3 +39,14 @@ newly focused one first and check that closing the old one leaves the new
 capture intact. On mixed-DPI displays, check the capture point after moving
 the window and compare motion at each scale. Verify that the cursor is
 visible and free after each release.
+
+# The pointer, the icon and the title bar
+
+`window.set_pointer(.Hand)` changes what the pointer looks like over the
+window: `.Arrow`, `.Hand` for what can be pressed, `.Text` for what can be
+selected. It works on Windows, X11 and macOS; on Wayland and in browsers it
+does nothing for now.
+
+On Windows the window takes the first icon of the program, if it has one,
+and its title bar goes light or dark with the setting of the person, also
+when it changes while the window is open. macOS does both by itself.

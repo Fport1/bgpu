@@ -168,6 +168,13 @@ fn resize_appkit(library: u64, view_: u64, width: u32, height: u32) needs { AppK
     s.close_pool(pool)
 }
 
+fn point_appkit(library: u64, p: Pointer) needs { AppKit } {
+    let s = Sender.new(library)
+    let pool = s.open_pool()
+    let _ = s.get(s.get(s.class_of(c"NSCursor"), match p { .Arrow => c"arrowCursor", .Hand => c"pointingHandCursor", .Text => c"IBeamCursor" }), c"set")
+    s.close_pool(pool)
+}
+
 fn copy_appkit(library: u64, text: str) needs { AppKit } {
     let s = Sender.new(library)
     let pool = s.open_pool()
