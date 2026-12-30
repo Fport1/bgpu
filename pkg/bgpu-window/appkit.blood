@@ -171,7 +171,7 @@ fn resize_appkit(library: u64, view_: u64, width: u32, height: u32) needs { AppK
 fn point_appkit(library: u64, p: Pointer) needs { AppKit } {
     let s = Sender.new(library)
     let pool = s.open_pool()
-    let _ = s.get(s.get(s.class_of(c"NSCursor"), match p { .Arrow => c"arrowCursor", .Hand => c"pointingHandCursor", .Text => c"IBeamCursor" }), c"set")
+    let _ = s.get(s.get(s.class_of(c"NSCursor"), match p { .Arrow => c"arrowCursor", .Hand => c"pointingHandCursor", .Text => c"IBeamCursor", .Sideways => c"resizeLeftRightCursor", .UpDown => c"resizeUpDownCursor", .Refused => c"operationNotAllowedCursor" }), c"set")
     s.close_pool(pool)
 }
 

@@ -165,8 +165,8 @@ fn open_win32(o: WindowOptions) -> Window needs { User32 } fails { Error } {
 
 fn point_win32(id: u64, p: Pointer) needs { User32 } {
     if std.os.target() is std.os.Os.Windows {
-        // `IDC_ARROW`, `IDC_HAND` and `IDC_IBEAM`. They belong to the system, and nobody has to free them.
-        let cursor = User32.load_cursor(0, match p { .Arrow => 32512, .Hand => 32649, .Text => 32513 })
+        // `IDC_ARROW`, `IDC_HAND`, `IDC_IBEAM`, `IDC_SIZEWE`, `IDC_SIZENS` and `IDC_NO`. They belong to the system, and nobody has to free them.
+        let cursor = User32.load_cursor(0, match p { .Arrow => 32512, .Hand => 32649, .Text => 32513, .Sideways => 32644, .UpDown => 32645, .Refused => 32648 })
         let _ = User32.set_window_long(id, -21, cursor)
         // Windows asks again only when the mouse moves.
         let _ = User32.post_message(id, POINTER_CHANGED, 0, 0)

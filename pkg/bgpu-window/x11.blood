@@ -84,8 +84,8 @@ fn X11.resize(x: X11, display: u64, id: u64, width: u32, height: u32) needs { Un
 }
 
 fn X11.point(x: X11, display: u64, id: u64, p: Pointer) needs { Unix } {
-    // `XC_left_ptr`, `XC_hand2` and `XC_xterm`. The window keeps it after it is freed here.
-    let cursor = Unix.call2(symbol(x.library, c"XCreateFontCursor"), display, match p { .Arrow => 68, .Hand => 60, .Text => 152 })
+    // `XC_left_ptr`, `XC_hand2`, `XC_xterm`, `XC_sb_h_double_arrow`, `XC_sb_v_double_arrow` and `XC_circle`. The window keeps it after it is freed here.
+    let cursor = Unix.call2(symbol(x.library, c"XCreateFontCursor"), display, match p { .Arrow => 68, .Hand => 60, .Text => 152, .Sideways => 108, .UpDown => 116, .Refused => 24 })
     if cursor == 0 { return }
     let _ = Unix.call3(symbol(x.library, c"XDefineCursor"), display, id, cursor)
     let _ = Unix.call2(symbol(x.library, c"XFreeCursor"), display, cursor)
