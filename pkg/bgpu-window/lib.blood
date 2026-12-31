@@ -97,6 +97,8 @@ pub linear struct Window {
     /// Whether it fills the screen, and where it was before.
     priv is_full: bool = false
     priv before: WindowRect = WindowRect {}
+    /// The style it had on Windows, which says whether it was maximized.
+    priv style: u64 = 0
     priv mouse: Mouse = Mouse {}
     /// What the last key wrote, until it is told of.
     priv typed: u32 = 0
@@ -341,7 +343,7 @@ pub fn Window.set_fullscreen(mut w: Window, on: bool) needs { System } {
     if !on { w.free_screen() }
     match w.kind {
         .Web => (),
-        .Win32 => fill_win32(w.id, on, mut w.before),
+        .Win32 => fill_win32(w.id, on, mut w.before, mut w.style),
         .X11 => w.x11.fill(w.display, w.id, on),
         .Wayland => w.wayland.fill(on),
         .AppKit => fill_appkit(w.instance, w.id),
