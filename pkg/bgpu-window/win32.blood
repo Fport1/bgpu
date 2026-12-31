@@ -49,6 +49,7 @@ pub extern service User32 {
     @target(os: "windows") fn register_raw(d: RawDevice, count: u32, size: u32) -> i32 = "RegisterRawInputDevices"
     @target(os: "windows") fn raw_input(handle: u64, what: u32, mut data: RawMouse, mut size: u32, header: u32) -> u32 = "GetRawInputData"
     @target(os: "windows") fn raw_batch(@ptr mut data: [RawMouse], mut size: u32, header: u32) -> u32 = "GetRawInputBuffer"
+    @target(os: "windows") fn be_aware(context: u64) -> i32 = "SetProcessDpiAwarenessContext"
     @target(os: "windows") fn module_handle(name: u64) -> u64 = "GetModuleHandleA"
     @target(os: "windows") fn register_class(c: WindowClass) -> u16 = "RegisterClassExA"
     @target(os: "windows") fn create_window(ex_style: u32, class: std.ffi.CStr, @ptr name: [u8], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA"
@@ -147,6 +148,8 @@ priv fn outer_size(width: u32, height: u32) -> (i32, i32) needs { User32 } {
 
 fn open_win32(o: WindowOptions) -> Window needs { User32 } fails { Error } {
     if std.os.target() is std.os.Os.Windows {
+        // `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`. It holds for the whole program, and only before its first window.
+        if o.counts_pixels { let _ = User32.be_aware((-4i64).cast_unsigned()) }
         let instance = User32.module_handle(0)
         let name = c"bgpu_window"
         // The arrow. A second window finds the class there already.

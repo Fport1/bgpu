@@ -24,6 +24,9 @@ pub struct WindowOptions {
     pub height: u32 = 600
     /// Whether the keyboard goes to it from the start.
     pub takes_focus: bool = true
+    /// On Windows, whether the program draws every pixel of the screen by itself, whatever the scale the person chose for it.
+    /// Without this Windows stretches the picture, which gets blurred, and places of the mouse may be off on a second screen.
+    pub counts_pixels: bool = false
     /// Which of the two that Linux has.
     pub display: LinuxDisplay = .Any
 }
