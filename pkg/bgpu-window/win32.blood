@@ -186,15 +186,16 @@ fn resize_win32(id: u64, width: u32, height: u32) needs { User32 } {
 }
 
 /// Without a frame and over the whole screen it is on, or back to where it was, which `before` keeps.
-fn fill_win32(id: u64, on: bool, mut before: WindowRect) needs { User32 } {
+fn fill_win32(id: u64, on: bool, mut before: WindowRect, mut style: u64) needs { User32 } {
     if std.os.target() is std.os.Os.Windows {
         // `GWL_STYLE`, with `WS_VISIBLE`, and with `WS_POPUP` when it has no frame. The size tells Windows that the frame changed.
         if on {
             let _ = User32.window_rect(id, mut before)
+            style = User32.get_window_long(id, -16)
             let _ = User32.set_window_long(id, -16, 0x9000_0000)
             cover_win32(id)
         } else {
-            let _ = User32.set_window_long(id, -16, (OVERLAPPED_WINDOW | 0x1000_0000).to_u64())
+            let _ = User32.set_window_long(id, -16, style)
             let _ = User32.set_window_pos(id, 0, before.left, before.top, before.right - before.left, before.bottom - before.top, 0x34)
         }
     }
