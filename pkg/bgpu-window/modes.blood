@@ -1,0 +1,83 @@
+/// The resolutions a screen can take, and a window that fills it in one of them. Only on Windows for now: elsewhere there are none to
+/// choose from, and a full window keeps the one the screen has.
+namespace bgpu_window
+
+@derive(Copy, Eq) pub struct ScreenMode { pub width: u32, pub height: u32, pub hertz: u32 }
+
+/// `DEVMODEA`, and where its fields are.
+priv const DEVMODE: u64 = 156
+
+/// What changes the resolution of a screen on Windows.
+pub extern service Screens {
+    @target(os: "windows") fn settings(@ptr name: [u8], number: u32, @ptr mut mode: [u8]) -> i32 = "EnumDisplaySettingsA"
+    @target(os: "windows") fn change(@ptr name: [u8], @ptr mode: Option<[u8]>, hwnd: u64, flags: u32, more: u64) -> i32 = "ChangeDisplaySettingsExA"
+    @target(os: "windows") fn info(monitor: u64, @ptr mut out: [u8]) -> i32 = "GetMonitorInfoA"
+}
+
+priv fn u32_in(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+priv fn put_u32(mut b: Vec<u8>, at: u64, v: u32) { for i in 0u32..4 { b[at + i.to_u64()] = ((v >> (i * 8)) & 255).to_u8() } }
+
+/// The name Windows gives the screen a window is on, ended in zero.
+priv fn screen_name(id: u64) -> Option<Vec<u8>> needs { User32, Screens } {
+    if std.os.target() is std.os.Os.Windows {
+        // `MONITORINFOEXA`: the usual one, and the name behind.
+        let info: Vec<u8> = Vec.filled(72, 0u8)
+        put_u32(mut info, 0, 72)
+        if Screens.info(User32.monitor_of(id, 2), mut info) == 0 { return .None }
+        return .Some(info[40..72].to_vec())
+    }
+    .None
+}
+
+/// Every resolution of the screen the window is on, from small to large, once each.
+pub fn Window.modes(w: Window) -> Vec<ScreenMode> needs { System } {
+    let out: Vec<ScreenMode> = []
+    if std.os.target() is std.os.Os.Windows {
+        let .Some(name) = screen_name(w.id) else { return out }
+        let n: u32 = 0
+        while n < 4096 {
+            let mode: Vec<u8> = Vec.filled(DEVMODE, 0u8)
+            mode[36] = DEVMODE.to_u8()
+            if Screens.settings(name, n, mut mode) == 0 { break }
+            n += 1
+            let one = ScreenMode { width: u32_in(mode, 108), height: u32_in(mode, 112), hertz: u32_in(mode, 120) }
+            if u32_in(mode, 104) >= 24 && one.width >= 640 && !out.contains(one) { out.push(one) }
+        }
+        out.sort_by { (a: ScreenMode, b: ScreenMode) -> std.Ordering => ((a.width.to_u64() << 40) | (a.height.to_u64() << 16) | a.hertz.to_u64()).cmp((b.width.to_u64() << 40) | (b.height.to_u64() << 16) | b.hertz.to_u64()) }
+    }
+    out
+}
+
+/// Fills the screen in that resolution, or in the one it has. Windows puts the old one back by itself if the program ends.
+pub fn Window.fill_in(mut w: Window, mode: Option<ScreenMode>) needs { System } {
+    if std.os.target() is std.os.Os.Windows {
+        if screen_name(w.id) is .Some(name) {
+            // `CDS_FULLSCREEN`: only while the program is there.
+            if mode is .Some(m) {
+                let raw: Vec<u8> = Vec.filled(DEVMODE, 0u8)
+                raw[36] = DEVMODE.to_u8()
+                // `DM_PELSWIDTH`, `DM_PELSHEIGHT` and `DM_DISPLAYFREQUENCY`.
+                put_u32(mut raw, 40, 0x58_0000)
+                put_u32(mut raw, 108, m.width)
+                put_u32(mut raw, 112, m.height)
+                put_u32(mut raw, 120, m.hertz)
+                let _ = Screens.change(name, .Some(raw), 0, 4, 0)
+            } else { let _ = Screens.change(name, .None, 0, 0, 0) }
+        }
+    }
+    // Asked again, it takes the size the screen has now.
+    if w.is_full { w.set_fullscreen(false) }
+    w.set_fullscreen(true)
+}
+
+/// Back to a window, with the screen as it was.
+pub fn Window.leave_screen(mut w: Window) needs { System } {
+    if std.os.target() is std.os.Os.Windows { if screen_name(w.id) is .Some(name) { let _ = Screens.change(name, .None, 0, 0, 0) } }
+    w.set_fullscreen(false)
+}
+
+test "a number goes in and out of the bytes" {
+    let b: Vec<u8> = Vec.filled(8, 0u8)
+    put_u32(mut b, 2, 0x0102_0304)
+    assert b[2] == 4 && b[5] == 1 && u32_in(b, 2) == 0x0102_0304
+}

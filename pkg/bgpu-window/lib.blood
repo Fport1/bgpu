@@ -14,7 +14,7 @@
 namespace bgpu_window
 
 /// What windows need of the system.
-pub bundle System = { User32, Unix, Memory, Dispatcher, AppKit, Page }
+pub bundle System = { User32, Screens, Unix, Memory, Dispatcher, AppKit, Page }
 
 /// What [[Window.open]] takes.
 pub struct WindowOptions {
@@ -57,6 +57,8 @@ pub fn Error.text(e: Error) -> str { e.message.clone() }
     MouseButton { button: MouseButton, pressed: bool },
     /// Lines, up or away from the person if positive.
     Scrolled(f32),
+    /// Files were dropped on it: [[Window.dropped_files]] tells which, once. Only on Windows, for now.
+    FilesDropped,
 }
 
 /// A key, by what it means in the layout of the person, without Shift.
@@ -85,6 +87,8 @@ pub linear struct Window {
     priv height: u32
     priv asked_to_close: bool = false
     priv copied: str = ""
+    /// The files of the last drop.
+    priv dropped: Vec<str> = []
     priv pointer: Pointer = .Arrow
     /// Whether it fills the screen, and where it was before.
     priv is_full: bool = false
@@ -236,6 +240,9 @@ pub fn Window.next_event(mut w: Window) -> Option<Event> needs { System } {
     e
 }
 
+/// The paths of the files that came with the last [[Event.FilesDropped]].
+pub fn Window.dropped_files(mut w: Window) -> Vec<str> { move std.mem.take(mut w.dropped) }
+
 /// Whether it is a character, and not a control or one of the numbers that systems give to keys that write nothing.
 fn is_written(c: u32) -> bool { c >= 0x20 && !(c >= 0x7F && c < 0xA0) && !(c >= 0xD800 && c < 0xF900) && c < 0x11_0000 }
 
@@ -248,7 +255,7 @@ priv fn Window.next_native_event(mut w: Window) -> Option<Event> needs { System 
     if w.kind is .Win32 { let _ = w.settle_mouse() }
     match w.kind {
         .Web => .None,
-        .Win32 => next_win32_event(w.id, w.mouse.is_held),
+        .Win32 => next_win32_event(w.id, w.mouse.is_held, mut w.dropped),
         .X11 => w.x11.next_event(w.display, w.id, w.width, w.height, mut w.mouse, mut w.typed),
         .Wayland => w.wayland.next_event(w.width, w.height),
         .AppKit => next_appkit_event(w.instance, w.id, w.width, w.height, mut w.mouse, mut w.typed),

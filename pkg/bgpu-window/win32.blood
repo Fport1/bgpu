@@ -48,6 +48,7 @@ pub extern service User32 {
     @target(os: "windows") fn clip_cursor(@ptr sides: Option<[i32]>) -> i32 = "ClipCursor"
     @target(os: "windows") fn register_raw(d: RawDevice, count: u32, size: u32) -> i32 = "RegisterRawInputDevices"
     @target(os: "windows") fn raw_input(handle: u64, what: u32, mut data: RawMouse, mut size: u32, header: u32) -> u32 = "GetRawInputData"
+    @target(os: "windows") fn raw_batch(@ptr mut data: [RawMouse], mut size: u32, header: u32) -> u32 = "GetRawInputBuffer"
     @target(os: "windows") fn module_handle(name: u64) -> u64 = "GetModuleHandleA"
     @target(os: "windows") fn register_class(c: WindowClass) -> u16 = "RegisterClassExA"
     @target(os: "windows") fn create_window(ex_style: u32, class: std.ffi.CStr, @ptr name: [u8], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA"
@@ -82,6 +83,10 @@ pub extern service User32 {
     @target(os: "windows") fn get_window_long(hwnd: u64, what: i32) -> u64 = "GetWindowLongPtrA"
     @target(os: "windows") fn load_cursor(instance: u64, name: u64) -> u64 = "LoadCursorA"
     @target(os: "windows") fn post_message(hwnd: u64, message: u32, w: u64, l: u64) -> i32 = "PostMessageA"
+    @target(os: "windows") fn welcome_files(hwnd: u64, yes: i32) = "DragAcceptFiles"
+    /// With the number `u32.MAX`, how many files there are; with another and no room, how long its path is.
+    @target(os: "windows") fn dropped_file(drop: u64, number: u32, @ptr mut path: [u16], room: u32) -> u32 = "DragQueryFileW"
+    @target(os: "windows") fn end_drop(drop: u64) = "DragFinish"
     @target(os: "windows") fn default_procedure(hwnd: u64, message: u32, w: u64, l: u64) -> i64 = "DefWindowProcA"
     @c_symbol("bgpu_window_procedure") fn procedure() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i64>
 }
@@ -154,6 +159,7 @@ fn open_win32(o: WindowOptions) -> Window needs { User32 } fails { Error } {
         let id = User32.create_window(0, name, title, OVERLAPPED_WINDOW, anywhere, anywhere, w, h, 0, 0, instance, 0)
         if id == 0 { fail Error { message: "Windows did not open a window" } }
         follow_theme(id)
+        User32.welcome_files(id, 1)
         // `SW_SHOW`, or `SW_SHOWNOACTIVATE`.
         let _ = User32.show_window(id, if o.takes_focus { 5 } else { 4 })
         let r = WindowRect {}
@@ -348,10 +354,28 @@ priv fn raw_motion(handle: u64) -> Option<Event> needs { User32 } {
         let size = std.mem.size_of<RawMouse>().to_u32()
         // `RID_INPUT`. The header is what comes before the flags.
         let got = User32.raw_input(handle, 0x1000_0003, mut data, mut size, 24)
-        return data.motion(got)
+        let first = data.motion(got)
+        // A mouse can report thousands of times a second: what is already waiting is read at once and added up, as one motion.
+        let (dx, dy) = if first is .Some(.MouseMotion { dx, dy }) { (dx, dy) } else { return first }
+        let more = Vec.filled(RAW_BATCH, RawMouse {})
+        let packet = std.mem.size_of<RawMouse>().to_u32()
+        while true {
+            let room = packet * RAW_BATCH.to_u32()
+            let n = User32.raw_batch(mut more, mut room, 24)
+            if n == 0 || n == u32.MAX { break }
+            for i in 0..n.to_u64() { if more[i].motion(packet) is .Some(.MouseMotion { dx: x, dy: y }) {
+                dx += x
+                dy += y
+            } }
+            if n.to_u64() < RAW_BATCH { break }
+        }
+        return .Some(.MouseMotion { dx, dy })
     }
     .None
 }
+
+/// How many packets of the mouse are read at a time.
+priv const RAW_BATCH: u64 = 64
 
 priv fn RawMouse.motion(data: RawMouse, got: u32) -> Option<Event> {
     if got != std.mem.size_of<RawMouse>().to_u32() || data.size != got || data.kind != 0 || data.flags & 1 != 0 || (data.dx == 0 && data.dy == 0) { return .None }
@@ -363,10 +387,41 @@ test "what Windows writes of a mouse has its size" {
     assert(std.mem.size_of<RawDevice>() == 16)
 }
 
-fn next_win32_event(id: u64, is_mouse_held: bool) -> Option<Event> needs { User32 } {
+/// The paths in a `HDROP`, which is given back.
+priv fn files_of(drop: u64) -> Vec<str> needs { User32 } {
+    let out: Vec<str> = []
+    if std.os.target() is std.os.Os.Windows {
+        // The longest path that Windows has.
+        let room: Vec<u16> = Vec.filled(32_768, 0u16)
+        for i in 0u32..User32.dropped_file(drop, u32.MAX, mut room, 0) {
+            let n = User32.dropped_file(drop, i, mut room, 32_768).to_u64()
+            let codes: Vec<u32> = []
+            let at: u64 = 0
+            while at < n {
+                let c = room[at].to_u32()
+                if c >= 0xD800 && c < 0xDC00 && at + 1 < n {
+                    c = 0x1_0000 + ((c - 0xD800) << 10) + (room[at + 1].to_u32() - 0xDC00)
+                    at += 1
+                }
+                codes.push(c)
+                at += 1
+            }
+            if n > 0 { out.push(text_of_codes(codes)) }
+        }
+        User32.end_drop(drop)
+    }
+    out
+}
+
+fn next_win32_event(id: u64, is_mouse_held: bool, mut dropped: Vec<str>) -> Option<Event> needs { User32 } {
     if std.os.target() is std.os.Os.Windows {
         let m = Message {}
         while User32.peek_message(mut m, id, 0, 0, 1) != 0 {
+            // `WM_DROPFILES`.
+            if m.message == 0x233 {
+                dropped = files_of(m.w)
+                return .Some(.FilesDropped)
+            }
             // Windows answers with what the key writes, as another message.
             if m.message == 0x100 || m.message == 0x104 { let _ = User32.translate_message(m) }
             // A character past the first 65,536, such as an emoji, comes as two halves, one message each.
