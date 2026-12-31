@@ -75,6 +75,11 @@ modules: the same modules, the same output and the same errors.
   naga follows a hash map. The ray query helpers return triangle vertex positions directly. Storing
   this array in a function variable would violate [Vulkan's explicit layout rule](https://docs.vulkan.org/spec/latest/appendices/spirvenv.html#VUID-StandaloneSpirv-None-10684)
   because its type has an `ArrayStride` decoration.
+  Set `Options.separate_layouts` to follow that rule everywhere: only types in uniform, storage and immediate variables
+  have an explicit layout, and a type that is also in variables that must not have one is declared twice, with values
+  converted at loads and stores. Before SPIR-V 1.4, a module that shares an array of more than 65532 elements between
+  buffers and workgroup memory keeps one type. By default the writer follows naga, which has one type for both. The
+  Vulkan backend always sets it.
   Set `Options.sample_mask_array` to declare `sample_mask` as the
   [array that Vulkan demands](https://docs.vulkan.org/spec/latest/chapters/interfaces.html#VUID-SampleMask-SampleMask-04359).
   By default it is a plain `u32`, as in naga, on which AMD's driver for Windows crashes. The Vulkan backend always sets it.
