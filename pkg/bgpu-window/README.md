@@ -54,9 +54,8 @@ when it changes while the window is open. macOS does both by itself.
 # Text and the clipboard
 
 `Event.Text` has a character that the person wrote, with Shift, AltGr and
-the layout they use, after the `Event.Key` that wrote it. A key held down
-repeats both. It comes on Windows, X11, Wayland and macOS, not in browsers.
-Dead keys work on Windows only, and there is no input method yet, as
+the layout they use, after the `Event.Key` that wrote it. It comes on Windows,
+X11, Wayland and macOS, not in browsers. Dead keys work on Windows only, and there is no input method yet, as
 Chinese and Japanese need.
 
 `window.set_clipboard(text)` and `window.clipboard()` are for plain text. On
