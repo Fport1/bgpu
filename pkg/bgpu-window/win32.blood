@@ -64,6 +64,7 @@ pub extern service User32 {
     @target(os: "windows") fn take_memory(flags: u32, size: u64) -> u64 = "GlobalAlloc"
     @target(os: "windows") fn lock_memory(handle: u64) -> u64 = "GlobalLock"
     @target(os: "windows") fn unlock_memory(handle: u64) -> i32 = "GlobalUnlock"
+    @target(os: "windows") fn free_memory(handle: u64) -> u64 = "GlobalFree"
     @target(os: "windows") fn memory_size(handle: u64) -> u64 = "GlobalSize"
     @target(os: "windows") fn copy_to(to: u64, @ptr from_: [u16], size: u64) = "RtlMoveMemory"
     @target(os: "windows") fn copy_from(@ptr mut to: [u16], from_: u64, size: u64) = "RtlMoveMemory"
@@ -195,14 +196,21 @@ fn fill_win32(id: u64, on: bool, mut before: WindowRect) needs { User32 } {
         // `GWL_STYLE`, with `WS_VISIBLE`, and with `WS_POPUP` when it has no frame. The size tells Windows that the frame changed.
         if on {
             let _ = User32.window_rect(id, mut before)
-            let info = MonitorInfo { size: std.mem.size_of<MonitorInfo>().to_u32() }
-            if User32.monitor_info(User32.monitor_of(id, 2), mut info) == 0 { return }
             let _ = User32.set_window_long(id, -16, 0x9000_0000)
-            let _ = User32.set_window_pos(id, 0, info.left, info.top, info.right - info.left, info.bottom - info.top, 0x34)
+            cover_win32(id)
         } else {
             let _ = User32.set_window_long(id, -16, (OVERLAPPED_WINDOW | 0x1000_0000).to_u64())
             let _ = User32.set_window_pos(id, 0, before.left, before.top, before.right - before.left, before.bottom - before.top, 0x34)
         }
+    }
+}
+
+/// Over the whole of the screen it is on, as large as that is now.
+fn cover_win32(id: u64) needs { User32 } {
+    if std.os.target() is std.os.Os.Windows {
+        let info = MonitorInfo { size: std.mem.size_of<MonitorInfo>().to_u32() }
+        if User32.monitor_info(User32.monitor_of(id, 2), mut info) == 0 { return }
+        let _ = User32.set_window_pos(id, 0, info.left, info.top, info.right - info.left, info.bottom - info.top, 0x34)
     }
 }
 
@@ -225,7 +233,7 @@ fn copy_win32(id: u64, text: str) needs { User32 } {
         if handle != 0 {
             User32.copy_to(User32.lock_memory(handle), units, units.len() * 2)
             let _ = User32.unlock_memory(handle)
-            let _ = User32.put_clipboard(13, handle)
+            if User32.put_clipboard(13, handle) == 0 { let _ = User32.free_memory(handle) }
         }
         let _ = User32.close_clipboard()
     }

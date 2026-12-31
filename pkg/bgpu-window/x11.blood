@@ -23,6 +23,15 @@ pub extern service Unix {
     @indirect fn cursor(f: u64, display: u64, source: u64, mask: u64, @ptr mut front: [u64], @ptr mut back: [u64], x: u32, y: u32) -> u64
     @indirect fn grab_pointer(f: u64, display: u64, window: u64, also_ours: i32, mask: u32, pointer_mode: i32, keyboard_mode: i32, confine_to: u64, cursor: u64, time: u64) -> i32
     @indirect fn warp_pointer(f: u64, display: u64, from: u64, to: u64, from_x: i32, from_y: i32, from_w: u32, from_h: u32, x: i32, y: i32) -> i32
+    @indirect fn call4(f: u64, a: u64, b: u64, c: u64, d: u64) -> u64
+    @indirect fn convert(f: u64, display: u64, selection: u64, kind: u64, property: u64, window: u64, time: u64) -> i32
+    @indirect fn change_text(f: u64, display: u64, window: u64, property: u64, kind: u64, format: i32, mode: i32, @ptr data: [u8], count: i32) -> i32
+    @indirect fn change_atoms(f: u64, display: u64, window: u64, property: u64, kind: u64, format: i32, mode: i32, @ptr data: [u64], count: i32) -> i32
+    @indirect fn property(
+        f: u64, display: u64, window: u64, property: u64, from: i64, words: i64, delete: i32, wanted: u64, @ptr mut kind: [u64], @ptr mut format: [i32], @ptr mut count: [u64], @ptr mut more: [u64],
+        @ptr mut data: [u64],
+    ) -> i32
+    @c_symbol("bgpu_window_x_error") fn x_error() -> std.ffi.CFn<fn(u64, u64) -> i32>
     // For Wayland.
     @indirect fn status(f: u64, display: u64) -> i32
     @indirect fn marshal(f: u64, object: u64, opcode: u32, @ptr args: [u64]) -> u64
@@ -41,7 +50,7 @@ fn symbol(library: u64, name: std.ffi.CStr) -> u64 needs { Unix } {
 }
 
 /// Keys, buttons and moves of the mouse, and changes of the window and of who has the keyboard.
-priv const X11_EVENTS: i64 = 0x22004F
+const X11_EVENTS: i64 = 0x22004F
 /// Buttons and moves of the mouse.
 priv const X11_MOUSE_EVENTS: u32 = 0x4C
 

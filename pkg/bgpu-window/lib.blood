@@ -87,6 +87,10 @@ pub linear struct Window {
     priv height: u32
     priv asked_to_close: bool = false
     priv copied: str = ""
+    /// Whether the clipboard of X11 is this window's.
+    priv owns_clipboard: bool = false
+    /// The screen that it wants in a resolution of its own.
+    priv taken: TakenScreen = TakenScreen {}
     /// The files of the last drop.
     priv dropped: Vec<str> = []
     priv pointer: Pointer = .Arrow
@@ -205,6 +209,8 @@ pub fn Window.open(options: WindowOptions) -> Window needs { System } fails { Er
 /// Close the surface that is on it first.
 pub fn Window.close(move w: Window) needs { System } {
     let _ = w.hold_mouse(false)
+    w.is_full = false
+    w.free_screen()
     let Window { kind, id, instance, display, x11, wayland, own, .. } = move w
     if std.os.target() is .Wasm {
         close_canvas(id)
@@ -252,7 +258,11 @@ test "keys that write nothing are no text" {
 }
 
 priv fn Window.next_native_event(mut w: Window) -> Option<Event> needs { System } {
-    if w.kind is .Win32 { let _ = w.settle_mouse() }
+    if w.kind is .Win32 {
+        w.settle_screen()
+        let _ = w.settle_mouse()
+    }
+    if w.owns_clipboard { w.x11.serve_clipboard(w.display, w.id, w.copied, mut w.owns_clipboard) }
     match w.kind {
         .Web => .None,
         .Win32 => next_win32_event(w.id, w.mouse.is_held, mut w.dropped),
@@ -274,11 +284,13 @@ pub fn Window.resize(mut w: Window, width: u32, height: u32) needs { System } {
     }
 }
 
-/// Puts text on the clipboard of the system. On Linux and in browsers, for now, only this window finds it again.
+/// Puts text on the clipboard of the system. On X11 the window hands it to others itself: keep polling [[Window.next_event]], and
+/// it is gone when the window closes, unless the desktop keeps it. On Wayland and in browsers, for now, only this window finds it
+/// again.
 pub fn Window.set_clipboard(mut w: Window, text: str) needs { System } {
     w.copied = text.clone()
     if std.os.target() is .Wasm { return }
-    match w.kind { .Win32 => copy_win32(w.id, text), .AppKit => copy_appkit(w.instance, text), _ => () }
+    match w.kind { .Win32 => copy_win32(w.id, text), .AppKit => copy_appkit(w.instance, text), .X11 => w.owns_clipboard = w.x11.own_clipboard(w.display, w.id), _ => () }
 }
 
 /// What the pointer looks like over the window: the arrow, the hand of what can be pressed, or the bar of what can be selected.
@@ -291,10 +303,10 @@ pub fn Window.set_pointer(mut w: Window, p: Pointer) needs { System } {
     match w.kind { .Win32 => point_win32(w.id, p), .X11 => w.x11.point(w.display, w.id, p), .AppKit => point_appkit(w.instance, p), _ => () }
 }
 
-/// The text on the clipboard, or nothing.
+/// The text on the clipboard, or nothing. On X11 it waits for the program that has it, for a second at most.
 pub fn Window.clipboard(w: Window) -> str needs { System } {
     if std.os.target() is .Wasm { return w.copied.clone() }
-    match w.kind { .Win32 => pasted_win32(w.id), .AppKit => pasted_appkit(w.instance), _ => w.copied.clone() }
+    match w.kind { .Win32 => pasted_win32(w.id), .AppKit => pasted_appkit(w.instance), .X11 => if w.owns_clipboard { w.copied.clone() } else { w.x11.pasted(w.display, w.id) }, _ => w.copied.clone() }
 }
 
 fn text_of_codes(codes: Vec<u32>) -> str {
@@ -326,6 +338,7 @@ pub fn Window.is_fullscreen(w: Window) -> bool { w.is_full }
 pub fn Window.set_fullscreen(mut w: Window, on: bool) needs { System } {
     if std.os.target() is .Wasm || on == w.is_full { return }
     w.is_full = on
+    if !on { w.free_screen() }
     match w.kind {
         .Web => (),
         .Win32 => fill_win32(w.id, on, mut w.before),

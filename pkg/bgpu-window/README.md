@@ -50,3 +50,30 @@ does nothing for now.
 On Windows the window takes the first icon of the program, if it has one,
 and its title bar goes light or dark with the setting of the person, also
 when it changes while the window is open. macOS does both by itself.
+
+# Text and the clipboard
+
+`Event.Text` has a character that the person wrote, with Shift, AltGr and
+the layout they use, after the `Event.Key` that wrote it. A key held down
+repeats both. It comes on Windows, X11, Wayland and macOS, not in browsers.
+Dead keys work on Windows only, and there is no input method yet, as
+Chinese and Japanese need.
+
+`window.set_clipboard(text)` and `window.clipboard()` are for plain text. On
+X11 a window hands its text to others itself, so keep polling it, and what
+it copied is gone when it closes, unless the desktop keeps it. Reading waits
+for the program that has the text, for a second at most. On Wayland and in
+browsers only the window itself finds what it copied, for now.
+
+# Full screen
+
+`window.set_fullscreen(true)` covers the screen that the window is on,
+without a frame, and `false` puts it back where it was.
+
+On Windows `window.modes()` has the resolutions of that screen, and
+`window.fill_in(.Some(mode))` covers it in one of them. The screen goes back
+to its own resolution, and the window is minimized, while another window has
+the keyboard; both return with it. Closing the window or leaving full screen
+gives the screen back, and so does Windows if the program ends some other
+way. A mode that the screen refuses returns false, and the window covers the
+screen as it is.
