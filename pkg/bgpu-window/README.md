@@ -15,6 +15,12 @@ cancelled. If release fails, keep polling or retry release before closing.
 
 ## Compatibility
 
+Exhaustive matches on `Event` and `MouseButton` need arms for `.Text(_)`
+and `.Other(_)` respectively, or a wildcard. On Windows and macOS,
+`.Shift`, `.Control` and `.Alt` now describe the left keys. Their right
+counterparts arrive as `Key.Other` with codes 0xA1, 0xA3 and 0xA5 on
+Windows and 60, 62 and 61 on macOS, in that order.
+
 Adding `Event.MouseMotion` requires a new arm in exhaustive matches, even
 in applications that never request capture. Handle it explicitly or add a
 wildcard. For example, an application that uses only absolute coordinates
@@ -76,3 +82,10 @@ the keyboard; both return with it. Closing the window or leaving full screen
 gives the screen back, and so does Windows if the program ends some other
 way. A mode that the screen refuses returns false, and the window covers the
 screen as it is.
+
+To check restoration on Windows, start with a 640×480 window. Enter full
+screen in a different mode, switch away and leave full screen while the
+window is still minimized. Restore it and check the original client size.
+Repeat with focus regained before leaving full screen. Try both sequences
+from a maximized window too. It should return maximized and still restore
+to 640×480. An unsupported mode should return false even without focus.

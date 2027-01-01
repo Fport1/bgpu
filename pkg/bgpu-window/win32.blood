@@ -20,6 +20,15 @@ namespace bgpu_window
     small_icon: u64 = 0
 }
 
+/// WINDOWPLACEMENT uses workspace coordinates, unlike GetWindowRect.
+@derive(Copy) @repr(C) struct Placement {
+    size: u32 = 44
+    flags: u32 = 0
+    show: u32 = 0
+    minimum: ScreenPoint = ScreenPoint {}
+    maximum: ScreenPoint = ScreenPoint {}
+    normal: WindowRect = WindowRect {}
+}
 @derive(Copy) @repr(C) struct ScreenPoint { x: i32 = 0, y: i32 = 0 }
 /// `RAWINPUTDEVICE`: the mouse is page 1, usage 2.
 @derive(Copy) @repr(C) struct RawDevice { page: u16 = 1, usage: u16 = 2, flags: u32 = 0, hwnd: u64 = 0 }
@@ -68,6 +77,8 @@ pub extern service User32 {
     @target(os: "windows") fn memory_size(handle: u64) -> u64 = "GlobalSize"
     @target(os: "windows") fn copy_to(to: u64, @ptr from_: [u16], size: u64) = "RtlMoveMemory"
     @target(os: "windows") fn copy_from(@ptr mut to: [u16], from_: u64, size: u64) = "RtlMoveMemory"
+    @target(os: "windows") fn placement(hwnd: u64, mut p: Placement) -> i32 = "GetWindowPlacement"
+    @target(os: "windows") fn place(hwnd: u64, p: Placement) -> i32 = "SetWindowPlacement"
     @target(os: "windows") fn window_rect(hwnd: u64, mut r: WindowRect) -> i32 = "GetWindowRect"
     @target(os: "windows") fn set_window_long(hwnd: u64, what: i32, value: u64) -> u64 = "SetWindowLongPtrA"
     @target(os: "windows") fn monitor_of(hwnd: u64, or_else: u32) -> u64 = "MonitorFromWindow"
@@ -186,16 +197,31 @@ fn resize_win32(id: u64, width: u32, height: u32) needs { User32 } {
 }
 
 /// Without a frame and over the whole screen it is on, or back to where it was, which `before` keeps.
-fn fill_win32(id: u64, on: bool, mut before: WindowRect, mut style: u64) needs { User32 } {
+fn fill_win32(id: u64, on: bool, mut before: WindowRect, mut style: u64, mut placement: Placement) needs { User32 } {
     if std.os.target() is std.os.Os.Windows {
         // `GWL_STYLE`, with `WS_VISIBLE`, and with `WS_POPUP` when it has no frame. The size tells Windows that the frame changed.
         if on {
+            placement = Placement {}
+            if User32.placement(id, mut placement) == 0 { placement.size = 0 }
             let _ = User32.window_rect(id, mut before)
             style = User32.get_window_long(id, -16)
             let _ = User32.set_window_long(id, -16, 0x9000_0000)
             cover_win32(id)
         } else {
+            // SetWindowPos on a minimized window moves its icon and leaves the full-screen
+            // restore size intact. Keep it minimized until the user returns.
+            if User32.get_window_long(id, -16) & 0x2000_0000 != 0 && placement.size != 0 {
+                let minimized = minimized_style(style, mut placement)
+                let _ = User32.set_window_long(id, -16, minimized)
+                if User32.place(id, placement) != 0 {
+                    let _ = User32.set_window_pos(id, 0, 0, 0, 0, 0, 0x37)
+                    return
+                }
+            }
             let _ = User32.set_window_long(id, -16, style)
+            // Minimizing and restoring the popup replaces the normal rectangle behind a
+            // maximized window. Restore that rectangle as well as the visible bounds.
+            if style & 0x0100_0000 != 0 && placement.size != 0 { let _ = User32.place(id, placement) }
             let _ = User32.set_window_pos(id, 0, before.left, before.top, before.right - before.left, before.bottom - before.top, 0x34)
         }
     }
@@ -227,7 +253,13 @@ fn copy_win32(id: u64, text: str) needs { User32 } {
         // `GMEM_MOVEABLE`. From then on it belongs to the clipboard.
         let handle = User32.take_memory(2, units.len() * 2)
         if handle != 0 {
-            User32.copy_to(User32.lock_memory(handle), units, units.len() * 2)
+            let address = User32.lock_memory(handle)
+            if address == 0 {
+                let _ = User32.free_memory(handle)
+                let _ = User32.close_clipboard()
+                return
+            }
+            User32.copy_to(address, units, units.len() * 2)
             let _ = User32.unlock_memory(handle)
             if User32.put_clipboard(13, handle) == 0 { let _ = User32.free_memory(handle) }
         }
@@ -242,18 +274,18 @@ fn pasted_win32(id: u64) -> str needs { User32 } {
         let handle = User32.look_clipboard(13)
         if handle != 0 {
             let size = User32.memory_size(handle) / 2
+            let address = User32.lock_memory(handle)
+            if address == 0 {
+                let _ = User32.close_clipboard()
+                return ""
+            }
             let units: Vec<u16> = Vec.filled(size, 0u16)
-            User32.copy_from(mut units, User32.lock_memory(handle), size * 2)
+            User32.copy_from(mut units, address, size * 2)
             let _ = User32.unlock_memory(handle)
             let high: u32 = 0
             for u in units {
                 if u == 0 { break }
-                let n = u.to_u32()
-                if n >= 0xD800 && n < 0xDC00 { high = n } else if n >= 0xDC00 && n < 0xE000 {
-                    // Half a character alone is none.
-                    if high != 0 { out.push(0x1_0000 + ((high - 0xD800) << 10) + (n - 0xDC00)) }
-                    high = 0
-                } else { out.push(n) }
+                if decoded_unit(mut high, u.to_u32()) is .Some(c) { out.push(c) }
             }
         }
         let _ = User32.close_clipboard()
@@ -391,19 +423,14 @@ test "what Windows writes of a mouse has its size" {
     assert(std.mem.size_of<RawDevice>() == 16)
 }
 
-fn next_win32_event(id: u64, is_mouse_held: bool) -> Option<Event> needs { User32 } {
+fn next_win32_event(id: u64, is_mouse_held: bool, mut high_unit: u32) -> Option<Event> needs { User32 } {
     if std.os.target() is std.os.Os.Windows {
         let m = Message {}
         while User32.peek_message(mut m, id, 0, 0, 1) != 0 {
             // Windows answers with what the key writes, as another message.
             if m.message == 0x100 || m.message == 0x104 { let _ = User32.translate_message(m) }
-            // A character past the first 65,536, such as an emoji, comes as two halves, one message each.
-            if m.message == 0x102 && m.w >= 0xD800 && m.w < 0xDC00 {
-                let rest = Message {}
-                if User32.peek_message(mut rest, id, 0x102, 0x102, 1) != 0 { if rest.w >= 0xDC00 && rest.w < 0xE000 { m.w = 0x1_0000 + ((m.w - 0xD800) << 10) + (rest.w - 0xDC00) } }
-            }
             // `WM_INPUT`, which Windows frees when it gets it back, and the place of a pointer that is held.
-            let found: Option<Event> = if m.message == 0xFF && is_mouse_held { raw_motion(m.l) } else if m.message == 0x200 && is_mouse_held { .None } else { event_of(m) }
+            let found: Option<Event> = if m.message == 0xFF && is_mouse_held { raw_motion(m.l) } else if m.message == 0x200 && is_mouse_held { .None } else { event_of(m, mut high_unit) }
             if found is .Some(e) {
                 // Windows does with the rest what it does with every window.
                 if m.message < CLOSE_ASKED { let _ = User32.dispatch_message(m) }
@@ -419,13 +446,16 @@ fn next_win32_event(id: u64, is_mouse_held: bool) -> Option<Event> needs { User3
 priv fn low(x: u64) -> i32 { (x & 0xFFFF).to_u16().to_i16().to_i32() }
 priv fn high(x: u64) -> i32 { ((x >> 16) & 0xFFFF).to_u16().to_i16().to_i32() }
 
-fn event_of(m: Message) -> Option<Event> {
+fn event_of(m: Message, mut high_unit: u32) -> Option<Event> {
     match m.message {
         0x8001 => .Some(.CloseRequested),
         0x8002 => .Some(.Resized { width: (m.l & 0xFFFF).to_u32(), height: ((m.l >> 16) & 0xFFFF).to_u32() }),
         0x100 | 0x104 => .Some(.Key { key: win32_key(m.w, m.l), pressed: true }),
         0x101 | 0x105 => .Some(.Key { key: win32_key(m.w, m.l), pressed: false }),
-        0x102 => if is_written(m.w.to_u32()) { .Some(.Text(m.w.to_u32())) } else { .None },
+        0x102 => {
+            let .Some(c) = decoded_unit(mut high_unit, m.w.to_u32()) else { return .None }
+            if is_written(c) { .Some(.Text(c)) } else { .None }
+        },
         0x200 => .Some(.MouseMoved { x: low(m.l).to_f32(), y: high(m.l).to_f32() }),
         0x201 => .Some(.MouseButton { button: .Left, pressed: true }),
         0x202 => .Some(.MouseButton { button: .Left, pressed: false }),
@@ -490,4 +520,31 @@ test "Windows can inspect raw devices without registering one" {
         let windows = std.os.target() is std.os.Os.Windows
         assert((raw_owner() is .Some) == windows)
     } }
+}
+
+priv fn minimized_style(style: u64, mut placement: Placement) -> u64 {
+    // SW_SHOWMINNOACTIVE and WPF_RESTORETOMAXIMIZED.
+    placement.show = 7
+    placement.flags = if style & 0x0100_0000 != 0 { 2 } else { 0 }
+    (style & ~0x0100_0000u64) | 0x2000_0000
+}
+
+test "leaving full screen while minimized preserves the normal size and maximization" {
+    let p = Placement { normal: WindowRect { right: 640, bottom: 480 } }
+    assert(std.mem.size_of<Placement>() == 44)
+    assert(minimized_style(0x11CF_0000, mut p) == 0x30CF_0000)
+    assert(p.show == 7 && p.flags == 2 && p.normal.right == 640 && p.normal.bottom == 480)
+    assert(minimized_style(0x10CF_0000, mut p) == 0x30CF_0000)
+    assert(p.show == 7 && p.flags == 0)
+}
+
+test "Windows distinguishes right modifiers and preserves text across messages" {
+    let pending: u32 = 0
+    assert(event_of(Message { message: 0x102, w: 0xD83D }, mut pending) is .None)
+    assert(event_of(Message { message: 0x104, w: 0x12, l: 0x100_0000 }, mut pending) == .Some(.Key { key: .Other(0xA5), pressed: true }))
+    assert(event_of(Message { message: 0x102, w: 0xDE00 }, mut pending) == .Some(.Text(0x1F600)))
+    assert(win32_key(0x10, 0x36_0000) == .Other(0xA1) && win32_key(0x10, 0x2A_0000) == .Shift)
+    assert(win32_key(0x11, 0x100_0000) == .Other(0xA3) && win32_key(0x11, 0) == .Control)
+    assert(win32_key(0x12, 0) == .Alt)
+    assert(event_of(Message { message: 0x20C, w: 0x2_0000 }, mut pending) == .Some(.MouseButton { button: .Other(4), pressed: false }))
 }

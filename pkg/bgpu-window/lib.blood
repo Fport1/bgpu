@@ -92,11 +92,13 @@ pub linear struct Window {
     priv pointer: Pointer = .Arrow
     /// Whether it fills the screen, and where it was before.
     priv is_full: bool = false
+    priv placement: Placement = Placement {}
     priv before: WindowRect = WindowRect {}
     /// The style it had on Windows, which says whether it was maximized.
     priv style: u64 = 0
     priv mouse: Mouse = Mouse {}
     /// What the last key wrote, until it is told of.
+    priv appkit_text: Vec<u32> = []
     priv typed: u32 = 0
     priv own: Own = Own {}
 }
@@ -260,10 +262,10 @@ priv fn Window.next_native_event(mut w: Window) -> Option<Event> needs { System 
     if w.owns_clipboard { w.x11.serve_clipboard(w.display, w.id, w.copied, mut w.owns_clipboard) }
     match w.kind {
         .Web => .None,
-        .Win32 => next_win32_event(w.id, w.mouse.is_held),
+        .Win32 => next_win32_event(w.id, w.mouse.is_held, mut w.typed),
         .X11 => w.x11.next_event(w.display, w.id, w.width, w.height, mut w.mouse, mut w.typed),
         .Wayland => w.wayland.next_event(w.width, w.height),
-        .AppKit => next_appkit_event(w.instance, w.id, w.width, w.height, mut w.mouse, mut w.typed),
+        .AppKit => next_appkit_event(w.instance, w.id, w.width, w.height, mut w.mouse, mut w.appkit_text),
     }
 }
 
@@ -301,7 +303,7 @@ pub fn Window.set_pointer(mut w: Window, p: Pointer) needs { System } {
 /// The text on the clipboard, or nothing. On X11 it waits for the program that has it, for a second at most.
 pub fn Window.clipboard(w: Window) -> str needs { System } {
     if std.os.target() is .Wasm { return w.copied.clone() }
-    match w.kind { .Win32 => pasted_win32(w.id), .AppKit => pasted_appkit(w.instance), .X11 => if w.owns_clipboard { w.copied.clone() } else { w.x11.pasted(w.display, w.id) }, _ => w.copied.clone() }
+    match w.kind { .Win32 => pasted_win32(w.id), .AppKit => pasted_appkit(w.instance), .X11 => if w.owns_clipboard && w.x11.has_clipboard(w.display, w.id) { w.copied.clone() } else { w.x11.pasted(w.display, w.id) }, _ => w.copied.clone() }
 }
 
 fn text_of_codes(codes: Vec<u32>) -> str {
@@ -336,7 +338,7 @@ pub fn Window.set_fullscreen(mut w: Window, on: bool) needs { System } {
     if !on { w.free_screen() }
     match w.kind {
         .Web => (),
-        .Win32 => fill_win32(w.id, on, mut w.before, mut w.style),
+        .Win32 => fill_win32(w.id, on, mut w.before, mut w.style, mut w.placement),
         .X11 => w.x11.fill(w.display, w.id, on),
         .Wayland => w.wayland.fill(on),
         .AppKit => fill_appkit(w.instance, w.id),
@@ -353,4 +355,28 @@ pub fn Window.handle(w: Window) -> bgpu_core.WindowHandle {
         .Web => .Web { id: w.id.to_u32() },
     }
     bgpu_core.WindowHandle { display: .Some(handle_of(w.kind, w.display)), window }
+}
+
+/// Decode one UTF-16 unit at a time. A broken pair must not swallow the next character.
+fn decoded_unit(mut high: u32, n: u32) -> Option<u32> {
+    let previous = high
+    high = 0
+    if n >= 0xD800 && n < 0xDC00 {
+        high = n
+        return .None
+    }
+    if n >= 0xDC00 && n < 0xE000 {
+        if previous == 0 { return .None }
+        return .Some(0x1_0000 + ((previous - 0xD800) << 10) + (n - 0xDC00))
+    }
+    .Some(n)
+}
+
+test "UTF-16 pairs may span polls but never another character" {
+    let high: u32 = 0
+    assert(decoded_unit(mut high, 0xD83D) is .None)
+    assert(decoded_unit(mut high, 0xDE00) == .Some(0x1F600))
+    assert(decoded_unit(mut high, 0xD83D) is .None)
+    assert(decoded_unit(mut high, 0x61) == .Some(0x61))
+    assert(decoded_unit(mut high, 0xDE00) is .None)
 }

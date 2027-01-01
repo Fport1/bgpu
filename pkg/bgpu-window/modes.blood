@@ -74,6 +74,10 @@ pub fn Window.fill_in(mut w: Window, mode: Option<ScreenMode>) -> bool needs { S
         let .Some(name) = screen_name(w.id) else { return false }
         w.taken = TakenScreen { name, wanted: .Some(m) }
         w.settle_screen()
+        // Without focus the change waits. CDS_TEST checks the request without applying it.
+        if !w.taken.is_on && w.taken.wanted is .Some(_) {
+            if Screens.change(w.taken.name, .Some(devmode_of(m)), 0, 2, 0) != 0 { w.taken = TakenScreen {} }
+        }
         return w.taken.wanted is .Some(_)
     }
     false

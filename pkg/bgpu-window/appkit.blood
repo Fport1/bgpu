@@ -194,11 +194,7 @@ fn pasted_appkit(library: u64) -> str needs { AppKit } {
     let kind = AppKit.new_text(s.send, s.class_of(c"NSString"), s.selector(c"stringWithUTF8String:"), ended("public.utf8-plain-text"))
     let string = AppKit.get_at(s.send, board, s.selector(c"stringForType:"), kind)
     let out: Vec<u32> = []
-    let high: u32 = 0
-    for i in 0..(if string == 0 { 0u64 } else { s.get(string, c"length") }) {
-        let n = AppKit.get_at(s.send, string, s.selector(c"characterAtIndex:"), i).to_u16().to_u32()
-        if n >= 0xD800 && n < 0xDC00 { high = n } else if n >= 0xDC00 && n < 0xE000 { out.push(0x1_0000 + ((high - 0xD800) << 10) + (n - 0xDC00)) } else { out.push(n) }
-    }
+    if string != 0 { s.read_text(string, mut out) }
     s.close_pool(pool)
     text_of_codes(out)
 }
@@ -294,10 +290,9 @@ priv fn Sender.capture(s: Sender, view_: u64, mut m: Mouse) -> bool needs { AppK
 }
 
 /// `width` and `height` are the last ones known.
-fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32, mut m: Mouse, mut typed: u32) -> Option<Event> needs { AppKit } {
-    if typed != 0 {
-        let c = typed
-        typed = 0
+fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32, mut m: Mouse, mut typed: Vec<u32>) -> Option<Event> needs { AppKit } {
+    if typed.len() != 0 {
+        let c = typed.pop() ?? 0
         return .Some(.Text(c))
     }
     let s = Sender.new(library)
@@ -309,7 +304,7 @@ fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32, mut m: M
     let found: Option<Event> = .None
     while found is .None && s.get(events, c"count") != 0 {
         let first = AppKit.get_at(s.send, events, s.selector(c"objectAtIndex:"), 0)
-        if first != s.get(window, c"delegate") { typed = s.text_of(first) }
+        if first != s.get(window, c"delegate") { s.text_of(first, mut typed) }
         found = if first == s.get(window, c"delegate") { .Some(.CloseRequested) } else { s.event_of(window, first, m.is_held) }
         // The array is what keeps it.
         s.set(events, c"removeObjectAtIndex:", 0)
@@ -322,13 +317,36 @@ fn next_appkit_event(library: u64, view_: u64, width: u32, height: u32, mut m: M
     found
 }
 
-/// What a key wrote, or zero. With Command it is an order and not text.
-priv fn Sender.text_of(s: Sender, event: u64) -> u32 needs { AppKit } {
-    if s.get(event, c"type") != KEY_DOWN || s.get(event, c"modifierFlags") & 0x10_0000 != 0 { return 0 }
+priv fn Sender.read_text(s: Sender, string: u64, mut out: Vec<u32>) needs { AppKit } {
+    let high: u32 = 0
+    for i in 0..s.get(string, c"length") {
+        let n = AppKit.get_at(s.send, string, s.selector(c"characterAtIndex:"), i).to_u16().to_u32()
+        if decoded_unit(mut high, n) is .Some(c) { out.push(c) }
+    }
+}
+
+/// Keep every character of a key event, in reverse order for pop.
+priv fn Sender.text_of(s: Sender, event: u64, mut typed: Vec<u32>) needs { AppKit } {
+    if s.get(event, c"type") != KEY_DOWN || s.get(event, c"modifierFlags") & 0x10_0000 != 0 { return }
     let text = s.get(event, c"characters")
-    if s.get(text, c"length") == 0 { return 0 }
-    let c = AppKit.get_at(s.send, text, s.selector(c"characterAtIndex:"), 0).to_u16().to_u32()
-    if is_written(c) { c } else { 0 }
+    if text == 0 { return }
+    let codes: Vec<u32> = []
+    s.read_text(text, mut codes)
+    queue_text(codes, mut typed)
+}
+
+priv fn queue_text(codes: [u32], mut typed: Vec<u32>) {
+    for i in 0..codes.len() {
+        let c = codes[codes.len() - 1 - i]
+        if is_written(c) { typed.push(c) }
+    }
+}
+
+test "AppKit reports all characters in order and skips function keys" {
+    let typed: Vec<u32> = []
+    queue_text([0x61, 0xF702, 0x1F600], mut typed)
+    assert((typed.pop() ?? 0) == 0x61)
+    assert((typed.pop() ?? 0) == 0x1F600 && typed.len() == 0)
 }
 
 /// Some of `NSEventType`.
@@ -387,7 +405,7 @@ priv fn Sender.place_of(s: Sender, window: u64, event: u64) -> (f32, f32, bool) 
     ((p.x * scale).to_f32(), (y * scale).to_f32(), p.x >= 0.0 && p.x < r.width && y >= 0.0 && y < r.height)
 }
 
-/// `.None` for the buttons beyond the three.
+/// `.None` for the buttons beyond the first five.
 priv fn Sender.button_of(s: Sender, event: u64, pressed: bool) -> Option<Event> needs { AppKit } {
     match s.get(event, c"type") {
         1 | 2 => .Some(.MouseButton { button: .Left, pressed }),
