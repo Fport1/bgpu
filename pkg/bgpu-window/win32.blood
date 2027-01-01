@@ -72,6 +72,9 @@ pub extern service User32 {
     @target(os: "windows") fn window_rect(hwnd: u64, mut r: WindowRect) -> i32 = "GetWindowRect"
     @target(os: "windows") fn set_window_long(hwnd: u64, what: i32, value: u64) -> u64 = "SetWindowLongPtrA"
     @target(os: "windows") fn monitor_of(hwnd: u64, or_else: u32) -> u64 = "MonitorFromWindow"
+    @target(os: "windows") fn monitor_at(r: WindowRect, or_else: u32) -> u64 = "MonitorFromRect"
+    @target(os: "windows") fn measure_as(context: u64) -> u64 = "SetThreadDpiAwarenessContext"
+    @target(os: "windows") fn is_minimized(hwnd: u64) -> i32 = "IsIconic"
     @target(os: "windows") fn monitor_info(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoA"
     @target(os: "windows") fn client_rect(hwnd: u64, mut r: WindowRect) -> i32 = "GetClientRect"
     @target(os: "windows") fn peek_message(mut m: Message, hwnd: u64, first: u32, last: u32, how: u32) -> i32 = "PeekMessageW"
@@ -160,7 +163,15 @@ fn open_win32(o: WindowOptions) -> Window needs { User32 } fails { Error } {
         let (w, h) = outer_size(o.width, o.height)
         // `CW_USEDEFAULT`.
         let anywhere = (0x8000_0000u32).to_i32()
-        let id = User32.create_window(0, name, title, OVERLAPPED_WINDOW, anywhere, anywhere, w, h, 0, 0, instance, 0)
+        let (x, y) = (anywhere, anywhere)
+        if o.place is .Some(p) {
+            // Its title has to be on some screen, or nobody could take it.
+            if User32.monitor_at(WindowRect { left: p.0 + 40, top: p.1, right: p.0 + w - 40, bottom: p.1 + 24 }, 0) != 0 {
+                x = p.0
+                y = p.1
+            }
+        }
+        let id = User32.create_window(0, name, title, OVERLAPPED_WINDOW, x, y, w, h, 0, 0, instance, 0)
         if id == 0 { fail Error { message: "Windows did not open a window" } }
         follow_theme(id)
         User32.welcome_files(id, 1)
@@ -181,6 +192,19 @@ fn point_win32(id: u64, p: Pointer) needs { User32 } {
         // Windows asks again only when the mouse moves.
         let _ = User32.post_message(id, POINTER_CHANGED, 0, 0)
     }
+}
+
+fn place_win32(id: u64, in_pixels: bool) -> Option<(i32, i32)> needs { User32 } {
+    if std.os.target() is std.os.Os.Windows {
+        if User32.is_minimized(id) != 0 { return .None }
+        // `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, only for this question.
+        let was = if in_pixels { User32.measure_as((-4i64).cast_unsigned()) } else { 0 }
+        let r = WindowRect {}
+        let is_known = User32.window_rect(id, mut r) != 0
+        if was != 0 { let _ = User32.measure_as(was) }
+        if is_known { return .Some((r.left, r.top)) }
+    }
+    .None
 }
 
 fn close_win32(id: u64) needs { User32 } { if std.os.target() is std.os.Os.Windows { let _ = User32.destroy_window(id) } }

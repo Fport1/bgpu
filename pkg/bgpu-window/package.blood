@@ -10,7 +10,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "GetModuleHandleA", "SetProcessDpiAwarenessContext", "RegisterClassExA", "CreateWindowExA", "DestroyWindow", "DefWindowProcA", "ShowWindow", "SetWindowPos", "AdjustWindowRect", "GetClientRect", "GetWindowRect", "OpenClipboard", "EmptyClipboard", "CloseClipboard", "SetClipboardData", "GetClipboardData", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalSize", "GlobalFree", "RtlMoveMemory", "SetWindowLongPtrA", "MonitorFromWindow", "GetMonitorInfoA", "PeekMessageW", "TranslateMessage",
-            "DispatchMessageW", "LoadCursorA", "SetCursor", "GetWindowLongPtrA", "LoadIconA", "DwmSetWindowAttribute", "RegGetValueA", "PostMessageA", "RegisterRawInputDevices", "GetRegisteredRawInputDevices", "GetFocus", "GetRawInputData", "GetRawInputBuffer", "ClipCursor", "ShowCursor", "ClientToScreen", "GetForegroundWindow", "bgpu_window_*", "dlopen", "dlsym", "@indirect", "calloc", "realloc", "free", "memcpy", "strncpy", "mmap",
+            "DispatchMessageW", "LoadCursorA", "SetCursor", "GetWindowLongPtrA", "LoadIconA", "DwmSetWindowAttribute", "RegGetValueA", "PostMessageA", "RegisterRawInputDevices", "GetRegisteredRawInputDevices", "GetFocus", "GetRawInputData", "GetRawInputBuffer", "ClipCursor", "ShowCursor", "ClientToScreen", "GetForegroundWindow", "MonitorFromRect", "SetThreadDpiAwarenessContext", "IsIconic", "bgpu_window_*", "dlopen", "dlsym", "@indirect", "calloc", "realloc", "free", "memcpy", "strncpy", "mmap",
             "DragAcceptFiles", "DragQueryFileW", "DragFinish",
             "munmap", "close", "poll", "EnumDisplaySettingsA", "ChangeDisplaySettingsExA",
         ]

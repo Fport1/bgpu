@@ -24,6 +24,7 @@ pub extern service Unix {
     @indirect fn grab_pointer(f: u64, display: u64, window: u64, also_ours: i32, mask: u32, pointer_mode: i32, keyboard_mode: i32, confine_to: u64, cursor: u64, time: u64) -> i32
     @indirect fn warp_pointer(f: u64, display: u64, from: u64, to: u64, from_x: i32, from_y: i32, from_w: u32, from_h: u32, x: i32, y: i32) -> i32
     @indirect fn call4(f: u64, a: u64, b: u64, c: u64, d: u64) -> u64
+    @indirect fn translate(f: u64, display: u64, from: u64, to: u64, x: i32, y: i32, mut to_x: i32, mut to_y: i32, mut child: u64) -> i32
     @indirect fn convert(f: u64, display: u64, selection: u64, kind: u64, property: u64, window: u64, time: u64) -> i32
     @indirect fn change_text(f: u64, display: u64, window: u64, property: u64, kind: u64, format: i32, mode: i32, @ptr data: [u8], count: i32) -> i32
     @indirect fn change_atoms(f: u64, display: u64, window: u64, property: u64, kind: u64, format: i32, mode: i32, @ptr data: [u64], count: i32) -> i32
@@ -68,8 +69,26 @@ fn connect_x11() -> Display needs { Unix, Memory } fails { Error } {
 
 fn open_x11(library: u64, display: u64, grab: u64, o: WindowOptions) -> Window needs { Unix } fails { Error } {
     let root = Unix.call(symbol(library, c"XDefaultRootWindow"), display)
-    let id = Unix.create_window(symbol(library, c"XCreateSimpleWindow"), display, root, 80, 80, o.width, o.height, 0, 0, 0)
+    let (at, is_placed): ((i32, i32), bool) = ((80, 80), false)
+    if o.place is .Some(p) {
+        // All the screens together are one.
+        let screen = Unix.call(symbol(library, c"XDefaultScreen"), display)
+        let (w, h) = ((Unix.call2(symbol(library, c"XDisplayWidth"), display, screen) & 0xFFFF_FFFF).to_i64(), (Unix.call2(symbol(library, c"XDisplayHeight"), display, screen) & 0xFFFF_FFFF).to_i64())
+        if p.0 >= 0 && p.1 >= 0 && p.0.to_i64() + 80 < w && p.1.to_i64() + 24 < h {
+            at = p
+            is_placed = true
+        }
+    }
+    let id = Unix.create_window(symbol(library, c"XCreateSimpleWindow"), display, root, at.0, at.1, o.width, o.height, 0, 0, 0)
     if id == 0 { fail Error { message: "X11 did not open a window" } }
+    if is_placed {
+        // `WM_NORMAL_HINTS`, of the kind `WM_SIZE_HINTS`: the person chose the place, and it is that of the inside (`StaticGravity`).
+        // Without it, whoever draws the frames puts the window where they like.
+        let hints: [u64; 18] = [0; 18]
+        hints[0] = 1 | 512
+        hints[17] = 10
+        let _ = Unix.change_atoms(symbol(library, c"XChangeProperty"), display, id, 40, 41, 32, 0, hints, 18)
+    }
     let title = ended(o.title)
     let _ = Unix.store_name(symbol(library, c"XStoreName"), display, id, title)
     let _ = Unix.select(symbol(library, c"XSelectInput"), display, id, X11_EVENTS)
@@ -80,6 +99,13 @@ fn open_x11(library: u64, display: u64, grab: u64, o: WindowOptions) -> Window n
     let _ = Unix.call(symbol(library, c"XFlush"), display)
     let x11 = X11 { grab, library, next: symbol(library, c"XCheckWindowEvent"), next_typed: symbol(library, c"XCheckTypedWindowEvent"), keysym: symbol(library, c"XLookupKeysym"), delete_atom: atoms[0] }
     Window { kind: .X11, id, display, x11, width: o.width, height: o.height }
+}
+
+fn X11.place(x: X11, display: u64, id: u64) -> Option<(i32, i32)> needs { Unix } {
+    let (left, top, child): (i32, i32, u64) = (0, 0, 0)
+    let root = Unix.call(symbol(x.library, c"XDefaultRootWindow"), display)
+    if Unix.translate(symbol(x.library, c"XTranslateCoordinates"), display, id, root, 0, 0, mut left, mut top, mut child) == 0 { return .None }
+    .Some((left, top))
 }
 
 fn X11.close(x: X11, display: u64, id: u64) needs { Unix } {

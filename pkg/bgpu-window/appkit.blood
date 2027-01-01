@@ -138,6 +138,11 @@ fn open_appkit(library: u64, o: WindowOptions) -> Window needs { AppKit } fails 
     s.set(window, c"setDelegate:", delegate)
     s.give(window, c"bgpuDelegate", delegate)
     let _ = s.get(window, c"center")
+    if o.place is .Some(p) {
+        AppKit.set_size(s.send, window, s.selector(c"setFrameOrigin:"), p.0.to_f64(), p.1.to_f64())
+        // Out of every screen it has none.
+        if s.get(window, c"screen") == 0 { let _ = s.get(window, c"center") }
+    }
     if o.takes_focus {
         s.set(window, c"makeKeyAndOrderFront:", 0)
         s.set(s.app(), c"activateIgnoringOtherApps:", 1)
@@ -147,6 +152,16 @@ fn open_appkit(library: u64, o: WindowOptions) -> Window needs { AppKit } fails 
     let (width, height) = s.size_of(window)
     s.close_pool(pool)
     Window { kind: .AppKit, id: view_, instance: library, width, height }
+}
+
+fn place_appkit(library: u64, view_: u64) -> Option<(i32, i32)> needs { AppKit } {
+    let s = Sender.new(library)
+    let pool = s.open_pool()
+    let window = s.get(view_, c"window")
+    let is_away = s.is(window, c"isMiniaturized")
+    let r = AppKit.get_rect(s.send, window, s.selector(c"frame"))
+    s.close_pool(pool)
+    if is_away { .None } else { .Some((r.x.to_i32(), r.y.to_i32())) }
 }
 
 fn close_appkit(library: u64, view_: u64) needs { AppKit } {
