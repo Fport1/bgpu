@@ -203,6 +203,9 @@ pub fn texture_from_dmabuf_fd(d: bgpu_hal.Device, fd: i32, desc: bgpu_hal.Textur
 
 /// The command buffer being recorded, or null if the encoder is closed. What the caller records in it must leave the
 /// state that the hal set as it was.
+/// What is behind a texture and a view of it. They must be of this back end.
+pub fn raw_image(t: bgpu_hal.Texture) -> bgpu_vk.Image { bgpu_vk.Image { raw: t.raw } }
+pub fn raw_image_view(v: bgpu_hal.TextureView) -> bgpu_vk.ImageView { bgpu_vk.ImageView { raw: v.raw } }
 pub fn raw_command_buffer(e: bgpu_hal.CommandEncoder) -> bgpu_vk.CommandBuffer { e.as_vulkan().active }
 
 /// The next submission waits at `stage` for a semaphore, until it is signaled or, if it is a timeline one, has `value`.
