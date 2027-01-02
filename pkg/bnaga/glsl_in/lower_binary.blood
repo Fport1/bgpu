@@ -53,13 +53,13 @@ priv fn lower_binary(mut p: Front, lhs: u32, op: bnaga.BinaryOp, rhs: u32, meta:
         return binary_expr(mut p, op, left, right, meta)?
     }
     if a is .Vector { size, .. } && b is .Scalar(_) {
-        if op is .Add | .Subtract | .Divide | .And | .ExclusiveOr | .InclusiveOr | .ShiftLeft | .ShiftRight {
+        if op is .Add | .Subtract | .Divide | .Modulo | .And | .ExclusiveOr | .InclusiveOr | .ShiftLeft | .ShiftRight {
             let splatted = splat_expr(mut p, size, right, meta)?
             return binary_expr(mut p, op, left, splatted, meta)?
         }
     }
     if a is .Scalar(_) && b is .Vector { size, .. } {
-        if op is .Add | .Subtract | .Divide | .And | .ExclusiveOr | .InclusiveOr {
+        if op is .Add | .Subtract | .Divide | .Modulo | .And | .ExclusiveOr | .InclusiveOr {
             let splatted = splat_expr(mut p, size, left, meta)?
             return binary_expr(mut p, op, splatted, right, meta)?
         }
